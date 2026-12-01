@@ -225,7 +225,7 @@ open class Attribute {
         if value.isEmpty {
             return
         }
-        let escapeMode = out.escapeMode()
+        let escapeLt = out.escapesLtInAttributes
         let encoder = out.encoder()
         let encoderIsAscii = encoder == .ascii
         var needsEscape = false
@@ -243,7 +243,7 @@ open class Attribute {
                     needsEscape = true
                     return
                 }
-                if escapeMode == .xhtml && b == TokeniserStateVars.lessThanByte {
+                if escapeLt && b == TokeniserStateVars.lessThanByte {
                     needsEscape = true
                     return
                 }
@@ -267,7 +267,7 @@ open class Attribute {
         if value.isEmpty {
             return
         }
-        let escapeMode = out.escapeMode()
+        let escapeLt = out.escapesLtInAttributes
         let encoder = out.encoder()
         let encoderIsAscii = encoder == .ascii
         var needsEscape = false
@@ -285,7 +285,7 @@ open class Attribute {
                     needsEscape = true
                     return
                 }
-                if escapeMode == .xhtml && b == TokeniserStateVars.lessThanByte {
+                if escapeLt && b == TokeniserStateVars.lessThanByte {
                     needsEscape = true
                     return
                 }
