@@ -112,6 +112,8 @@ public class TreeBuilder {
         defer { endBulkAppend() }
         
         initialiseParse(input, baseUri, errors, settings)
+        // Skip the stream signature without shifting offsets in the original source.
+        reader.matchConsume([0xEF, 0xBB, 0xBF])
         try runParser()
         if !tracksSourceRanges, !pendingAttributeElements.isEmpty {
             for element in pendingAttributeElements {
@@ -130,6 +132,8 @@ public class TreeBuilder {
         defer { endBulkAppend() }
 
         initialiseParse(input, owner: owner, baseUri, errors, settings)
+        // Skip the stream signature without shifting offsets in the original source.
+        reader.matchConsume([0xEF, 0xBB, 0xBF])
         try runParser()
         if !tracksSourceRanges, !pendingAttributeElements.isEmpty {
             for element in pendingAttributeElements {
