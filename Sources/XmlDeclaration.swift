@@ -63,7 +63,10 @@ public class XmlDeclaration: Node {
         guard let attributes = attributes else {
             return ""
         }
-        return try attributes.html().trim() // attr html starts with a " "
+        let accum = StringBuilder()
+        let outputSettings = OutputSettings().syntax(syntax: .xml)
+        try attributes.html(accum: accum, out: outputSettings)
+        return accum.toString().trim() // attr html starts with a " "
     }
 
     override func outerHtmlHead(_ accum: StringBuilder, _ depth: Int, _ out: OutputSettings) {
