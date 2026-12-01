@@ -109,6 +109,8 @@ public final class Entities: Sendable {
         }
     }
 
+    internal static let maxLegacyNameLength = EscapeMode.base.entitiesByName.map { $0.name.count }.max() ?? 0
+
     private static let packedNamedEntityLookup: [UInt64: PackedNamedEntityEntry] = {
         var baseKeys = Set<UInt64>()
         baseKeys.reserveCapacity(EscapeMode.base.entitiesByName.count)
