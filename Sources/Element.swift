@@ -1133,9 +1133,26 @@ open class Element: Node {
         if !elementId.isEmpty {
             var root = self
             while let parent = root.parent() { root = parent }
-            let matches = root.getElementsById(elementId.utf8Array)
-            if matches.count == 1, matches.first() === self {
-                return "#" + Element.cssEscapeIdentifier(elementId)
+            if root.isIdQueryIndexDirty || root.normalizedIdIndex == nil {
+                root.rebuildQueryIndexesForAllIds()
+                root.isIdQueryIndexDirty = false
+            }
+            let key = ByteSlice.fromArray(elementId.utf8Array)
+            if let indexedMatches = root.normalizedIdIndex?[key] {
+                var onlyMatch: Element?
+                var isUnique = true
+                for weakMatch in indexedMatches {
+                    guard let match = weakMatch.value else { continue }
+                    if onlyMatch == nil {
+                        onlyMatch = match
+                    } else {
+                        isUnique = false
+                        break
+                    }
+                }
+                if isUnique, onlyMatch === self {
+                    return "#" + Element.cssEscapeIdentifier(elementId)
+                }
             }
         }
         
@@ -1160,7 +1177,8 @@ open class Element: Node {
                 // A detached or XML root may have the same tag as a descendant.
                 if scope === self { return ":root" }
                 // XML fragments can have more than one top-level element.
-                return try ":root" + String(repeating: " + *", count: elementSiblingIndex())
+                let index = try elementSiblingIndex()
+                return index == 0 ? ":root" : ":root ~ *:eq(\(index))"
             }
             return selector
         }

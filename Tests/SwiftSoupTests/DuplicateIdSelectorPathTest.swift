@@ -39,4 +39,18 @@ final class DuplicateIdSelectorPathTest: XCTestCase {
         try article.child(0).remove()
         XCTAssertEqual(try article.child(0).cssSelector(), "#x")
     }
+
+    func testLateTopLevelXmlSiblingUsesBoundedUniquePathAcrossComments() throws {
+        var source = ""
+        let siblingCount = 40
+        for index in 0..<siblingCount {
+            source += "<row id='same'/><!-- between \(index) -->"
+        }
+        let doc = try SwiftSoup.parseXML(source)
+        let targets = doc.children()
+        let target = try XCTUnwrap(targets.last())
+        let path = try target.cssSelector()
+        XCTAssertEqual(path, ":root ~ *:eq(\(siblingCount - 1))")
+        XCTAssertEqual(try doc.select(path).map(ObjectIdentifier.init), [ObjectIdentifier(target)])
+    }
 }
