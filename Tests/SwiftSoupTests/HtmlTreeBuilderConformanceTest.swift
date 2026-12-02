@@ -43,14 +43,23 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
 
     func testPreListingAndTextareaIgnoreOneInitialLiteralLineBreak() throws {
         for tag in ["pre", "listing", "textarea"] {
-            let document = try SwiftSoup.parse("<\(tag) id='target'>\nfirst</\(tag)>")
-            let target = try XCTUnwrap(document.getElementById("target"), tag)
-            XCTAssertEqual(try target.text(trimAndNormaliseWhitespace: false), "first", tag)
+            for trackSource in [false, true] {
+                for newline in ["\n", "\r", "\r\n"] {
+                    let parser = Parser.htmlParser().settings(ParseSettings(false, false, trackSource))
+                    let document = try parser.parseInput("<\(tag) id='target'>\(newline)first</\(tag)>", "")
+                    let target = try XCTUnwrap(document.getElementById("target"), tag)
+                    XCTAssertEqual(try target.text(trimAndNormaliseWhitespace: false), "first", "\(tag), \(newline.debugDescription), source tracking: \(trackSource)")
+                }
+            }
 
             let referenceDocument = try SwiftSoup.parse("<\(tag) id='reference'>&#10;first</\(tag)>")
             let reference = try XCTUnwrap(referenceDocument.getElementById("reference"), tag)
             XCTAssertEqual(try reference.text(trimAndNormaliseWhitespace: false), "first", "character reference: \(tag)")
         }
+
+        let carriageReturnReference = try SwiftSoup.parse("<pre id='target'>&#13;first</pre>")
+        let target = try XCTUnwrap(carriageReturnReference.getElementById("target"))
+        XCTAssertEqual(try target.text(trimAndNormaliseWhitespace: false), "\rfirst")
     }
 
     func testACommentBeforeTheFirstCharacterTokenPreventsSkippingLaterLineBreak() throws {

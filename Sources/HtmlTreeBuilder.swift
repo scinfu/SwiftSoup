@@ -193,8 +193,13 @@ class HtmlTreeBuilder: TreeBuilder {
             ignoreNextLineFeed = false
             if token.type == .Char {
                 let character = token.asCharacter()
-                if var data = character.getData(), data.first == TokeniserStateVars.newLineByte {
-                    data.removeFirst()
+                let isRawInputSlice = character.dataSlice != nil
+                let first = character.dataSlice?.first ?? character.data?.first
+                let skipsLineFeed = first == TokeniserStateVars.newLineByte
+                let skipsRawCarriageReturn = isRawInputSlice && first == TokeniserStateVars.carriageReturnByte
+                if skipsLineFeed || skipsRawCarriageReturn, var data = character.getData() {
+                    let skippedBytes = skipsRawCarriageReturn && data.count > 1 && data[1] == TokeniserStateVars.newLineByte ? 2 : 1
+                    data.removeFirst(skippedBytes)
                     guard !data.isEmpty else { return true }
                     character.data(data)
                     // The emitted text no longer maps to the complete source token.
