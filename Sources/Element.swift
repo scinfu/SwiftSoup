@@ -1122,7 +1122,7 @@ open class Element: Node {
     /**
      Get a CSS selector that will uniquely select this element.
      
-     If the element has an ID, returns #id;
+     If the element has a unique ID in its tree, returns #id;
      otherwise returns the parent (if any) CSS selector, followed by `>`,
      followed by a unique selector for the element (tag.class.class:nth-child(n)).
      
@@ -1131,7 +1131,29 @@ open class Element: Node {
     public func cssSelector() throws -> String {
         let elementId = id()
         if !elementId.isEmpty {
-            return "#" + Element.cssEscapeIdentifier(elementId)
+            var root = self
+            while let parent = root.parent() { root = parent }
+            if root.isIdQueryIndexDirty || root.normalizedIdIndex == nil {
+                root.rebuildQueryIndexesForAllIds()
+                root.isIdQueryIndexDirty = false
+            }
+            let key = ByteSlice.fromArray(elementId.utf8Array)
+            if let indexedMatches = root.normalizedIdIndex?[key] {
+                var onlyMatch: Element?
+                var isUnique = true
+                for weakMatch in indexedMatches {
+                    guard let match = weakMatch.value else { continue }
+                    if onlyMatch == nil {
+                        onlyMatch = match
+                    } else {
+                        isUnique = false
+                        break
+                    }
+                }
+                if isUnique, onlyMatch === self {
+                    return "#" + Element.cssEscapeIdentifier(elementId)
+                }
+            }
         }
         
         // Escape each name while retaining ns|tag syntax for namespaces.
@@ -1148,17 +1170,24 @@ open class Element: Node {
             selector.append(classes)
         }
         
-        if (parent() == nil || ((parent() as? Document) != nil)) // don't add Document to selector, as will always have a html node
-        {
+        let container = parent()
+        guard let parent = container, !(parent is Document) else {
+            let scope = container ?? self
+            if try scope.select(selector).count > 1 {
+                // A detached or XML root may have the same tag as a descendant.
+                if scope === self { return ":root" }
+                // XML fragments can have more than one top-level element.
+                let index = try elementSiblingIndex()
+                return index == 0 ? ":root" : ":root ~ *:eq(\(index))"
+            }
             return selector
         }
-        
-        selector.insert(contentsOf: " > ", at: selector.startIndex)
-        if (try parent()!.select(selector).array().count > 1) {
+
+        selector = " > " + selector
+        if try parent.select(selector).count > 1 {
             selector.append(":nth-child(\(try elementSiblingIndex() + 1))")
         }
-        
-        return try parent()!.cssSelector() + (selector)
+        return try parent.cssSelector() + selector
     }
 
     private static func cssEscapeIdentifier(_ identifier: String) -> String {
