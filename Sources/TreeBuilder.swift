@@ -53,6 +53,7 @@ public class TreeBuilder {
     
     public func initialiseParse(_ input: [UInt8], _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) {
         doc = Document(baseUri)
+        doc.fragmentParseSettings = settings
         tracksSourceRanges = settings.tracksSourceRanges()
         if tracksSourceRanges {
             doc.sourceBuffer = SourceBuffer(input, parsedAsXml: self is XmlTreeBuilder)
@@ -80,6 +81,7 @@ public class TreeBuilder {
 
     public func initialiseParse(_ input: UnsafeBufferPointer<UInt8>, owner: AnyObject?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) {
         doc = Document(baseUri)
+        doc.fragmentParseSettings = settings
         tracksSourceRanges = settings.tracksSourceRanges()
         if tracksSourceRanges {
             let copied = Array(input)

@@ -1018,7 +1018,7 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     public func append(_ html: String) throws -> Element {
-        let nodes: Array<Node> = try Parser.parseFragment(html.utf8Array, self, getBaseUriUTF8())
+        let nodes: Array<Node> = try Parser.parseMutationFragment(html.utf8Array, self, getBaseUriUTF8())
         try addChildren(nodes)
         return self
     }
@@ -1032,7 +1032,7 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     public func prepend(_ html: String)throws->Element {
-        let nodes: Array<Node> = try Parser.parseFragment(html.utf8Array, self, getBaseUriUTF8())
+        let nodes: Array<Node> = try Parser.parseMutationFragment(html.utf8Array, self, getBaseUriUTF8())
         try addChildren(0, nodes)
         return self
     }

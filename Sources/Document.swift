@@ -38,6 +38,7 @@ open class Document: Element {
     
     @usableFromInline
     internal var parsedAsXml: Bool = false
+    internal var fragmentParseSettings: ParseSettings = .htmlDefault
     
     @usableFromInline
     internal var dirtySourceRoots: [ObjectIdentifier: Weak<Node>] = [:]
@@ -823,6 +824,7 @@ open class Document: Element {
         clone.updateMetaCharset = updateMetaCharset
         clone.sourceBuffer = nil
         clone.parsedAsXml = parsedAsXml
+        clone.fragmentParseSettings = fragmentParseSettings
         clone.dirtySourceRoots.removeAll(keepingCapacity: false)
     }
 
