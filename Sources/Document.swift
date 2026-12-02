@@ -837,7 +837,7 @@ public class OutputSettings: NSCopying {
     public enum Syntax {case html, xml}
 
     @usableFromInline
-    internal var _escapeMode: Entities.EscapeMode  = Entities.EscapeMode.base
+    internal var _escapeMode: Entities.EscapeMode?
     @usableFromInline
     internal var _encoder: String.Encoding = String.Encoding.utf8 // Charset.forName("UTF-8")
     private var _prettyPrint: Bool = true
@@ -847,25 +847,25 @@ public class OutputSettings: NSCopying {
 
     public init() {}
 
+    internal var escapesLtInAttributes: Bool { _syntax == .xml || escapeMode() == .xhtml }
+
     /// Source slices preserve their original entity spelling. Only the default
     /// encoding/escape policy can reuse them without bypassing output settings.
     @usableFromInline
     internal func canReuseSource(parsedAsXml: Bool) -> Bool {
-        !_prettyPrint && _encoder == .utf8 && _escapeMode == .base
+        !_prettyPrint && _encoder == .utf8 && (_escapeMode == nil || (!parsedAsXml && _escapeMode == .base))
             && parsedAsXml == (_syntax == .xml)
     }
 
     /**
-     Get the document's current HTML escape mode: `e`, which provides a limited set of named HTML
-     entities and escapes other characters as numbered entities for maximum compatibility; or `d`,
-     which uses the complete set of HTML named entities.
-     
-     The default escape mode is `e`.
+     Get the document's escape mode. HTML defaults to the base set of named
+     entities. XML defaults to the XHTML set so generated markup does not
+     require an HTML entity DTD. An explicit escape mode takes precedence.
      - returns: the document's current escape mode
      */
     @inline(__always)
     public func escapeMode() -> Entities.EscapeMode {
-        return _escapeMode
+        return _escapeMode ?? (_syntax == .xml ? .xhtml : .base)
     }
 
     /**
@@ -1010,7 +1010,7 @@ public class OutputSettings: NSCopying {
     public func copy(with zone: NSZone? = nil) -> Any {
         let clone: OutputSettings = OutputSettings()
         clone.charset(_encoder) // new charset and charset encoder
-        clone._escapeMode = _escapeMode//Entities.EscapeMode.valueOf(escapeMode.name())
+        clone._escapeMode = _escapeMode
         clone._prettyPrint = _prettyPrint
         clone._outline = _outline
         clone._indentAmount = _indentAmount
