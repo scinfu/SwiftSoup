@@ -32,9 +32,9 @@ class HtmlTreeBuilder: TreeBuilder {
                                              "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup", "command", "dd",
                                              "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form",
                                              "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html",
-                                             "iframe", "img", "input", "isindex", "li", "link", "listing", "marquee", "menu", "meta", "nav",
+                                             "iframe", "img", "input", "isindex", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav",
                                              "noembed", "noframes", "noscript", "object", "ol", "p", "param", "plaintext", "pre", "script",
-                                             "section", "select", "style", "summary", "table", "tbody", "td", "textarea", "tfoot", "th", "thead",
+                                             "search", "section", "select", "style", "summary", "table", "tbody", "td", "textarea", "tfoot", "th", "thead",
                                              "title", "tr", "ul", "wbr", "xmp"])
     }
     
@@ -58,6 +58,7 @@ class HtmlTreeBuilder: TreeBuilder {
     private var _framesetOk: Bool = true // if ok to go into frameset
     private var fosterInserts: Bool = false // if next inserts should be fostered
     private var fragmentParsing: Bool = false // if parsing a fragment of html
+    var ignoreNextLineFeed: Bool = false
     // Only true inside the private fragment parse loop, not manual token processing.
     private var constructingFragment: Bool = false
     // Custom settings can run caller code while resolving tags/attributes.
@@ -93,6 +94,7 @@ class HtmlTreeBuilder: TreeBuilder {
         _framesetOk = true
         fosterInserts = false
         fragmentParsing = false
+        ignoreNextLineFeed = false
         constructingFragment = false
         currentToken = nil
     }
@@ -187,6 +189,19 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @discardableResult
     public override func process(_ token: Token)throws->Bool {
+        if ignoreNextLineFeed {
+            ignoreNextLineFeed = false
+            if token.type == .Char {
+                let character = token.asCharacter()
+                if var data = character.getData(), data.first == TokeniserStateVars.newLineByte {
+                    data.removeFirst()
+                    guard !data.isEmpty else { return true }
+                    character.data(data)
+                    // The emitted text no longer maps to the complete source token.
+                    character.sourceRange = nil
+                }
+            }
+        }
         if !tracksErrors, !tracksSourceRanges, _state == .InBody {
             switch token.type {
             case .Char:
