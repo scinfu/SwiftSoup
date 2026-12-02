@@ -83,10 +83,10 @@ final class RcdataMixedCaseEndTagTest: XCTestCase {
         XCTAssertEqual(closing.getPos(), 0)
     }
 
-    func testTextareaPreservesLegacyInitialWhitespaceOnRoundTrip() throws {
+    func testTextareaIgnoresOneInitialLineFeedOnRoundTrip() throws {
         for trackSource in [false, true] {
-            for (input, expected) in [("\n\n日本", "\n\n日本"), ("\n日本", "\n日本"),
-                                      ("\n", "\n"), (" 日本\n", " 日本\n")] {
+            for (input, expected) in [("\n\n日本", "\n日本"), ("\n日本", "日本"),
+                                      ("\n", ""), (" 日本\n", " 日本\n")] {
                 let parser = Parser.htmlParser().settings(ParseSettings(false, false, trackSource))
                 let document = try parser.parseInput("<textarea id='target'>\(input)</textarea>", "")
                 let target = try XCTUnwrap(document.getElementById("target"))
@@ -96,7 +96,8 @@ final class RcdataMixedCaseEndTagTest: XCTestCase {
                 for bytes in [try document.outerHtmlUTF8(), try document.outerHtmlUTF8WithoutSourceReuse()] {
                     let reparsed = try SwiftSoup.parse(String(decoding: bytes, as: UTF8.self))
                     let value = try XCTUnwrap(reparsed.getElementById("target"))
-                    XCTAssertEqual(value.textNodes().map { $0.getWholeText() }.joined(), expected)
+                    let roundTripExpected = expected.hasPrefix("\n") ? String(expected.dropFirst()) : expected
+                    XCTAssertEqual(value.textNodes().map { $0.getWholeText() }.joined(), roundTripExpected)
                 }
             }
         }

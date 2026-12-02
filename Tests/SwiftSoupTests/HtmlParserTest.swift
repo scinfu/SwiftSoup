@@ -245,7 +245,7 @@ class HtmlParserTest: XCTestCase {
 		XCTAssertEqual(expect, try el.text())
 		XCTAssertEqual(expect, try el.val())
 		XCTAssertEqual(expect, try el.html())
-		XCTAssertEqual("<textarea>\n\t" + expect + "\n</textarea>", try el.outerHtml()) // but preserved in round-trip html
+		XCTAssertEqual("<textarea>\t" + expect + "\n</textarea>", try el.outerHtml())
 	}
 
 	func testPreservesSpaceInScript() throws {

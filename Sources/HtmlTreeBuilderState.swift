@@ -653,7 +653,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 case .pre, .listing:
                     try closePIfInButtonScope()
                     try tb.insert(startTag)
-                    // todo: ignore LF if next token
+                    tb.ignoreNextLineFeed = true
                     tb.framesetOk(false)
                 case .applet, .marquee, .object:
                     try reconstructFormattingIfNeeded()
@@ -729,7 +729,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     return try tb.process(t, .InHead)
                 case .textarea:
                     try HtmlTreeBuilderState.handleRcData(startTag, tb)
-                    // Retain SwiftSoup's existing leading-whitespace policy.
+                    tb.ignoreNextLineFeed = true
                     tb.framesetOk(false)
                 case .iframe:
                     tb.framesetOk(false)
@@ -850,7 +850,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                                 try tb.processEndTag(UTF8Arrays.p)
                             }
                             try tb.insert(startTag)
-                            // todo: ignore LF if next token
+                            tb.ignoreNextLineFeed = true
                             tb.framesetOk(false)
                             return true
                         }
@@ -953,7 +953,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                                 try tb.processEndTag(UTF8Arrays.p)
                             }
                             try tb.insert(startTag)
-                            // todo: ignore LF if next token
+                            tb.ignoreNextLineFeed = true
                             tb.framesetOk(false)
                         } else if equalsSlice(UTF8Arrays.li, nameSlice) {
                             try handleLiStart()
@@ -2558,9 +2558,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
     // was contributing around 10% of parse GC load.
     fileprivate final class Constants {
         fileprivate static let InBodyStartToHead = ParsingStrings(["base", "basefont", "bgsound", "command", "link", "meta", "noframes", "script", "style", "title"])
-        fileprivate static let InBodyStartPClosers = ParsingStrings(["address", "article", "aside", "blockquote", "center", "details", "dir", "div", "dl",
+        fileprivate static let InBodyStartPClosers = ParsingStrings(["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
                                                                 "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "menu", "nav", "ol",
-                                                                "p", "section", "summary", "ul"])
+                                                                "main", "p", "search", "section", "summary", "ul"])
         fileprivate static let Headings = ParsingStrings(["h1", "h2", "h3", "h4", "h5", "h6"])
         fileprivate static let InBodyStartPreListing = ParsingStrings(["pre", "listing"])
         fileprivate static let InBodyStartLiBreakers = ParsingStrings(["address", "div", "p"])
@@ -2573,9 +2573,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
         fileprivate static let InBodyStartOptions = ParsingStrings(["optgroup", "option"])
         fileprivate static let InBodyStartRuby = ParsingStrings(["rp", "rt"])
         fileprivate static let InBodyStartDrop = ParsingStrings(["caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr"])
-        fileprivate static let InBodyEndClosers = ParsingStrings(["address", "article", "aside", "blockquote", "button", "center", "details", "dir", "div",
+        fileprivate static let InBodyEndClosers = ParsingStrings(["address", "article", "aside", "blockquote", "button", "center", "details", "dialog", "dir", "div",
                                                              "dl", "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "listing", "menu",
-                                                             "nav", "ol", "pre", "section", "summary", "ul"])
+                                                             "main", "nav", "ol", "pre", "search", "section", "summary", "ul"])
         fileprivate static let InBodyEndAdoptionFormatters = ParsingStrings(["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"])
         fileprivate static let InBodyEndTableFosters = ParsingStrings(["table", "tbody", "tfoot", "thead", "tr"])
     }
