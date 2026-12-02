@@ -12,15 +12,6 @@ final class Tokeniser {
     // Inline "&" handling in Data/RCDATA state to avoid state transitions for character references.
     private static let notCharRefChars = ParsingStrings([UnicodeScalar.BackslashT, "\n", "\r", UnicodeScalar.BackslashF, " ", "<", UnicodeScalar.Ampersand])
     private static let notNamedCharRefChars = ParsingStrings([UTF8Arrays.equalSign, UTF8Arrays.hyphen, UTF8Arrays.underscore])
-    private static let ampName = "amp".utf8Array
-    private static let ltName = "lt".utf8Array
-    private static let gtName = "gt".utf8Array
-    private static let quotName = "quot".utf8Array
-    private static let aposName = "apos".utf8Array
-    private static let nbspName = "nbsp".utf8Array
-    private static let copyName = "copy".utf8Array
-    private static let regName = "reg".utf8Array
-    private static let tradeName = "trade".utf8Array
     private static let ampCodepoints: [UnicodeScalar] = [UnicodeScalar.Ampersand]
     private static let ltCodepoints: [UnicodeScalar] = [UnicodeScalar.LessThan]
     private static let gtCodepoints: [UnicodeScalar] = [UnicodeScalar.GreaterThan]
@@ -784,33 +775,6 @@ final class Tokeniser {
             return nil
         }
 
-        if inAttribute {
-            if let b = reader.currentByte(), b < TokeniserStateVars.asciiUpperLimitByte,
-               (TokeniserStateVars.isAsciiAlpha(b) || Tokeniser.isAsciiDigit(b)) {
-                let start = reader.pos
-                var i = start
-                let end = reader.end
-                while i < end {
-                    let c = reader.input[i]
-                    if c == UTF8Arrays.semicolon[0] { // ";"
-                        break
-                    }
-                    if c == TokeniserStateVars.equalSignByte ||
-                        c == TokeniserStateVars.hyphenByte ||
-                        c == UTF8Arrays.underscore[0] {
-                        // Fast reject for attribute values like "&token=..." which can't form a character reference.
-                        return nil
-                    }
-                    if !TokeniserStateVars.isAsciiAlpha(c) && !Tokeniser.isAsciiDigit(c) {
-                        break
-                    }
-                    if i - start >= 31 {
-                        break
-                    }
-                    i &+= 1
-                }
-            }
-        }
         if let b = reader.currentByte(),
            b == TokeniserStateVars.hashByte {
             let start = reader.pos
@@ -915,141 +879,62 @@ final class Tokeniser {
             return [UnicodeScalar(charval)!]
         }
 
-        // named
-        reader.markPos()
-        do {
-            @inline(__always)
-            func fastNamedEntity(_ name: [UInt8], _ codepoints: [UnicodeScalar], requiresSemicolon: Bool = false) -> [UnicodeScalar]? {
-                let pos = reader.pos
-                let end = reader.end
-                let input = reader.input
-                let count = name.count
-                if pos + count > end { return nil }
-                for i in 0..<count {
-                    if input[pos + i] != name[i] { return nil }
-                }
-                let nextIndex = pos + count
-                // Unlike the legacy amp/lt/gt/quot names, apos is only defined
-                // with a terminator. Reject before changing the reader cursor.
-                if requiresSemicolon && (nextIndex == end || input[nextIndex] != TokeniserStateVars.semicolonByte) {
-                    return nil
-                }
-                if nextIndex < end {
-                    let nb = input[nextIndex]
-                    if nb >= TokeniserStateVars.asciiUpperLimitByte { return nil } // let slow path handle unicode letters/digits
-                    if TokeniserStateVars.isAsciiAlpha(nb) || Tokeniser.isAsciiDigit(nb) {
-                        return nil // not an exact match
-                    }
-                if inAttribute && (nb == TokeniserStateVars.equalSignByte || nb == TokeniserStateVars.hyphenByte || nb == TokeniserStateVars.underscoreByte) {
-                    return nil
-                }
-            }
-            reader.pos = nextIndex
-            if nextIndex < end, input[nextIndex] == UTF8Arrays.semicolon[0] { // ";"
-                reader.pos = nextIndex + 1
-            } else {
-                characterReferenceError("missing semicolon")
-            }
-            return codepoints
-        }
+        if let points = consumeBasicNamedEntityIfPresent() { return points }
 
-            if let b = reader.currentByte(), b < TokeniserStateVars.asciiUpperLimitByte {
-                switch b {
-                case TokeniserStateVars.lowerAByte: // a
-                    if let fast = fastNamedEntity(Self.ampName, Self.ampCodepoints) { return fast }
-                    if let fast = fastNamedEntity(Self.aposName, Self.aposCodepoints, requiresSemicolon: true) { return fast }
-                case TokeniserStateVars.lowerLByte: // l
-                    if let fast = fastNamedEntity(Self.ltName, Self.ltCodepoints) { return fast }
-                case TokeniserStateVars.lowerGByte: // g
-                    if let fast = fastNamedEntity(Self.gtName, Self.gtCodepoints) { return fast }
-                case TokeniserStateVars.lowerQByte: // q
-                    if let fast = fastNamedEntity(Self.quotName, Self.quotCodepoints) { return fast }
-                default:
-                    break
-                }
+        let start = reader.pos
+        let name: ByteSlice
+        if isXmlParser {
+            name = reader.consumeLetterThenDigitSequenceSlice()
+        } else {
+            // Names in the HTML entity table contain only ASCII letters and digits.
+            while let byte = reader.currentByte(), TokeniserStateVars.isAsciiAlpha(byte) || Self.isAsciiDigit(byte) {
+                reader.advanceAscii()
             }
-             // get as many letters as possible, and look for matching entities.
-            let nameRef: ByteSlice
-            if let b = reader.currentByte(), b < TokeniserStateVars.asciiUpperLimitByte,
-               TokeniserStateVars.isAsciiAlpha(b) {
-                let start = reader.pos
-                var i = start
-                let end = reader.end
-                var hitNonAscii = false
-                while i < end {
-                    let c = reader.input[i]
-                    if c >= TokeniserStateVars.asciiUpperLimitByte {
-                        hitNonAscii = true
-                        break
-                    }
-                    if TokeniserStateVars.isAsciiAlpha(c) {
-                        i &+= 1
-                        continue
-                    }
-                    break
-                }
-                var j = i
-                while j < end {
-                    let c = reader.input[j]
-                    if c >= TokeniserStateVars.asciiUpperLimitByte {
-                        hitNonAscii = true
-                        break
-                    }
-                    if Tokeniser.isAsciiDigit(c) {
-                        j &+= 1
-                        continue
-                    }
-                    break
-                }
-                if hitNonAscii {
-                    reader.pos = start
-                    nameRef = reader.consumeLetterThenDigitSequenceSlice()
-                } else {
-                    reader.pos = j
-                    nameRef = reader.slice(start, j)
-                }
-            } else {
-                nameRef = reader.consumeLetterThenDigitSequenceSlice()
-            }
-            let looksLegit: Bool = (reader.currentByte() == UTF8Arrays.semicolon[0])
-            let points = Entities.lookupNamedEntity(nameRef, allowExtended: looksLegit)
-            if points == nil {
-                reader.rewindToMark()
-                if (looksLegit) { // named with semicolon
-                    characterReferenceError("invalid named reference '\(nameRef)'")
-                }
+            guard reader.pos > start else { return nil }
+            // An alphanumeric query key immediately followed by '=' cannot
+            // decode in an attribute, including any shorter legacy prefix.
+            if inAttribute && reader.currentByte() == TokeniserStateVars.equalSignByte {
+                reader.pos = start
                 return nil
             }
-            if inAttribute {
-                if let byte = reader.currentByte(), byte < TokeniserStateVars.asciiUpperLimitByte {
-                    if TokeniserStateVars.isAsciiAlpha(byte) || Tokeniser.isAsciiDigit(byte) ||
-                        byte == TokeniserStateVars.equalSignByte ||
-                        byte == TokeniserStateVars.hyphenByte ||
-                        byte == TokeniserStateVars.underscoreByte {
-                        // don't want that to match
-                        reader.rewindToMark()
-                        return nil
-                    }
-                } else if (reader.matchesLetter() || reader.matchesDigit() || reader.matchesAny(Self.notNamedCharRefChars)) {
-                    // don't want that to match
-                    reader.rewindToMark()
-                    return nil
+            name = reader.slice(start, reader.pos)
+        }
+        let terminated = reader.currentByte() == TokeniserStateVars.semicolonByte
+        var points = Entities.lookupNamedEntity(name, allowExtended: terminated)
+        if points == nil, !isXmlParser {
+            // Only legacy names can match before the end of this alphanumeric
+            // run. Bound the search by the entity table, even for very long input.
+            var length = min(name.count - 1, Entities.maxLegacyNameLength)
+            while length > 0 {
+                if let prefix = Entities.lookupNamedEntity(name[0..<length], allowExtended: false) {
+                    points = prefix
+                    reader.pos = start + length
+                    break
                 }
+                length -= 1
             }
-            if let endByte = reader.currentByte(), endByte == UTF8Arrays.semicolon[0] { // ";"
-                reader.advanceAscii()
-            } else {
-                characterReferenceError("missing semicolon") // missing semi
+        }
+        guard let points else {
+            reader.pos = start
+            if terminated && !name.isEmpty {
+                characterReferenceError("invalid named reference '\(name)'")
             }
-            if let points {
-                if points.count > 2 {
-                    try Validate.fail(msg: "Unexpected characters returned for \(nameRef) num: \(points.count)")
-                }
-                return points
+            return nil
+        }
+        if reader.currentByte() == TokeniserStateVars.semicolonByte {
+            reader.advanceAscii()
+        } else {
+            // In attributes, an ASCII alphanumeric or '=' after an unterminated
+            // name makes the whole reference literal.
+            if inAttribute, let next = reader.currentByte(),
+               TokeniserStateVars.isAsciiAlpha(next) || Self.isAsciiDigit(next) || next == TokeniserStateVars.equalSignByte ||
+               (isXmlParser && (reader.matchesLetter() || reader.matchesDigit() || reader.matchesAny(Self.notNamedCharRefChars))) {
+                reader.pos = start
+                return nil
             }
-            try Validate.fail(msg: "Entity name not found: \(nameRef)")
-            return []
-        } 
+            characterReferenceError("missing semicolon")
+        }
+        return points
     }
 
 

@@ -180,7 +180,6 @@ enum TokeniserState: TokeniserStateProtocol {
     case BogusDoctype
     case CdataSection
 
-    private static let attrAmpersandQueryStringScanLimit: Int = 32
 
     @inlinable
     internal func read(_ t: Tokeniser, _ r: CharacterReader) throws {
@@ -941,10 +940,6 @@ enum TokeniserState: TokeniserStateProtocol {
                 break
             case TokeniserStateVars.ampersandByte: // "&"
                 r.advanceAscii()
-                if Self.isLikelyQueryStringAmpersand(r) {
-                    t.tagPending.appendAttributeValue(UnicodeScalar.Ampersand)
-                    break
-                }
                 if let ref = try t.consumeCharacterReference("\"", true) {
                     t.tagPending.appendAttributeValue(ref)
                 } else {
@@ -986,10 +981,6 @@ enum TokeniserState: TokeniserStateProtocol {
                 break
             case TokeniserStateVars.ampersandByte: // "&"
                 r.advanceAscii()
-                if Self.isLikelyQueryStringAmpersand(r) {
-                    t.tagPending.appendAttributeValue(UnicodeScalar.Ampersand)
-                    break
-                }
                 if let ref = try t.consumeCharacterReference("'", true) {
                     t.tagPending.appendAttributeValue(ref)
                 } else {
@@ -1029,10 +1020,6 @@ enum TokeniserState: TokeniserStateProtocol {
                 break
             case TokeniserStateVars.ampersandByte: // "&"
                 r.advanceAscii()
-                if Self.isLikelyQueryStringAmpersand(r) {
-                    t.tagPending.appendAttributeValue(UnicodeScalar.Ampersand)
-                    break
-                }
                 if let ref = try t.consumeCharacterReference(">", true) {
                     t.tagPending.appendAttributeValue(ref)
                 } else {
@@ -2766,10 +2753,6 @@ enum TokeniserState: TokeniserStateProtocol {
             switch byte {
             case TokeniserStateVars.ampersandByte: // "&"
                 r.advanceAscii()
-                if Self.isLikelyQueryStringAmpersand(r) {
-                    t.tagPending.appendAttributeValue(UnicodeScalar.Ampersand)
-                    continue
-                }
                 let allowed: UnicodeScalar = (quote == TokeniserStateVars.quoteByte) ? "\"" : "'"
                 if let ref = try t.consumeCharacterReference(allowed, true) {
                     t.tagPending.appendAttributeValue(ref)
@@ -2810,10 +2793,6 @@ enum TokeniserState: TokeniserStateProtocol {
                 return false
             case TokeniserStateVars.ampersandByte: // "&"
                 r.advanceAscii()
-                if Self.isLikelyQueryStringAmpersand(r) {
-                    t.tagPending.appendAttributeValue(UnicodeScalar.Ampersand)
-                    continue
-                }
                 if let ref = try t.consumeCharacterReference(">", true) {
                     t.tagPending.appendAttributeValue(ref)
                 } else {
@@ -2849,43 +2828,6 @@ enum TokeniserState: TokeniserStateProtocol {
         }
     }
 
-    /// Fast path for attribute values that look like query strings (e.g., "a=1&b=2").
-    @inline(__always)
-    private static func isLikelyQueryStringAmpersand(_ r: CharacterReader) -> Bool {
-        let start = r.pos
-        if start >= r.end { return false }
-        let input = r.input
-        var i = start
-        let scanLimit = min(r.end, start + Self.attrAmpersandQueryStringScanLimit)
-        while i < scanLimit {
-            let byte = input[i]
-            switch byte {
-            case TokeniserStateVars.equalSignByte:
-                return true
-            case TokeniserStateVars.semicolonByte:
-                return false
-            case TokeniserStateVars.ampersandByte:
-                return true
-            case TokeniserStateVars.quoteByte,
-                 TokeniserStateVars.apostropheByte,
-                 TokeniserStateVars.lessThanByte,
-                 TokeniserStateVars.greaterThanByte,
-                 TokeniserStateVars.backtickByte,
-                 TokeniserStateVars.nullByte,
-                 TokeniserStateVars.tabByte,
-                 TokeniserStateVars.newLineByte,
-                 TokeniserStateVars.carriageReturnByte,
-                 TokeniserStateVars.formFeedByte,
-                 TokeniserStateVars.spaceByte:
-                return false
-            default:
-                break
-            }
-            i &+= 1
-        }
-        return false
-    }
-
     @inline(__always)
     private static func handleAfterQuotedValueFast(_ t: Tokeniser, _ r: CharacterReader) throws -> Bool {
         if r.isEmpty() {
@@ -2919,13 +2861,6 @@ enum TokeniserState: TokeniserStateProtocol {
             t.emit(UnicodeScalar.Ampersand)
             t.transition(advance)
             return
-        }
-        if let b = t.currentByte(), b != TokeniserStateVars.hashByte {
-            if isLikelyQueryStringAmpersand(t.readerRef) {
-                t.emit(UnicodeScalar.Ampersand)
-                t.transition(advance)
-                return
-            }
         }
         if let entity = t.consumeBasicNamedEntityIfPresent() {
             t.emit(entity)
