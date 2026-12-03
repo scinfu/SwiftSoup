@@ -66,36 +66,32 @@ final class DeepParseStackSafetyTest: XCTestCase {
               let fullUnwind = rootChildren.dropFirst().first as? Element,
               fullUnwind.tagName() == "full",
               fullUnwind.id() == "full",
-              fullUnwind.parent() === root else {
+              fullUnwind.parent() === root,
+              fullUnwind.getChildNodes().isEmpty else {
             return "full-unwind marker should follow the outermost wrapper under root"
         }
 
-        let partialOwnerDepth = depth - (depth / 2 - 1)
+        let splitDepth = depth / 2
         var current = firstWrapper
-        var partialOwner: Element?
-        var deepest: Element?
-        var deepMarker: Element?
-        var partialMarker: Element?
         for level in 1...depth {
             guard current.tagName() == "x" else {
                 return "level \(level) contained <\(current.tagName())>, expected <x>"
             }
             let children = current.getChildNodes()
-            let expectedChildCount = level == partialOwnerDepth ? 2 : 1
+            let expectedChildCount = level == splitDepth ? 2 : 1
             guard children.count == expectedChildCount,
                   let firstChild = children.first as? Element else {
                 return "wrapper at level \(level) had \(children.count) children, expected \(expectedChildCount)"
             }
 
-            if level == partialOwnerDepth {
+            if level == splitDepth {
                 guard let marker = children.dropFirst().first as? Element,
                       marker.tagName() == "partial",
                       marker.id() == "partial",
-                      marker.parent() === current else {
+                      marker.parent() === current,
+                      marker.getChildNodes().isEmpty else {
                     return "partial-unwind marker should follow the remaining nested wrapper at level \(level)"
                 }
-                partialOwner = current
-                partialMarker = marker
             }
             if level == depth {
                 guard firstChild.tagName() == "deep",
@@ -104,8 +100,6 @@ final class DeepParseStackSafetyTest: XCTestCase {
                       firstChild.getChildNodes().isEmpty else {
                     return "deep marker should be the leaf under the deepest wrapper"
                 }
-                deepest = current
-                deepMarker = firstChild
             } else {
                 guard firstChild.tagName() == "x" else {
                     return "wrapper at level \(level) did not continue with the nested x chain"
@@ -114,9 +108,6 @@ final class DeepParseStackSafetyTest: XCTestCase {
             }
         }
 
-        guard partialOwner != nil, partialMarker != nil, deepest != nil, deepMarker != nil else {
-            return "deep, partial-unwind, or full-unwind marker was not reached"
-        }
         return nil
     }
 
@@ -213,7 +204,8 @@ final class DeepParseStackSafetyTest: XCTestCase {
 
     func testDeepXMLNestingParsesAndPreservesElementsOnSmallStack() {
         let depth = 12_000
-        let partialClosures = depth / 2 - 1
+        let splitDepth = depth / 2
+        let partialClosures = depth - splitDepth
         let xml = "<root>" + String(repeating: "<x>", count: depth)
             + "<deep id='deep'/>"
             + String(repeating: "</x>", count: partialClosures)
