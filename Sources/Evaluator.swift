@@ -547,7 +547,7 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
-            return try element.elementSiblingIndex() < index
+            return try element !== root && element.elementSiblingIndex() < index
         }
 
         public override func toString() -> String {
