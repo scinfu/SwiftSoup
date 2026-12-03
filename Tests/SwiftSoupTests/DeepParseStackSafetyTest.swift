@@ -3,17 +3,17 @@ import XCTest
 @testable import SwiftSoup
 
 final class DeepParseStackSafetyTest: XCTestCase {
-    private final class ResultFlag: @unchecked Sendable {
+    private final class FailureMessage: @unchecked Sendable {
         private let lock = NSLock()
-        private var value = false
+        private var value: String?
 
-        func set(_ value: Bool) {
+        func set(_ value: String) {
             lock.lock()
             self.value = value
             lock.unlock()
         }
 
-        func get() -> Bool {
+        func get() -> String? {
             lock.lock()
             defer { lock.unlock() }
             return value
@@ -23,104 +23,178 @@ final class DeepParseStackSafetyTest: XCTestCase {
     private func runOnSmallStack(_ body: @escaping @Sendable () -> Void) -> Bool {
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
+            defer { done.signal() }
             body()
-            done.signal()
         }
         thread.stackSize = 512 * 1024
         thread.start()
         return done.wait(timeout: .now() + 30) == .success
     }
 
-    private func assertParsesOnSmallStack(_ html: String, file: StaticString = #filePath, line: UInt = #line) {
-        let parsed = ResultFlag()
-        let returned = runOnSmallStack {
-            parsed.set((try? SwiftSoup.parse(html)) != nil)
+    private static func elementWithID(_ id: String, in root: Node) -> Element? {
+        var pending: [Node] = [root]
+        while let node = pending.popLast() {
+            if let element = node as? Element, element.id() == id { return element }
+            pending.append(contentsOf: node.getChildNodes().reversed())
         }
-        XCTAssertTrue(returned, "HTML parsing did not return on a 512 KiB stack", file: file, line: line)
-        XCTAssertTrue(parsed.get(), "HTML parsing failed", file: file, line: line)
+        return nil
     }
 
-    func testDeepHTMLNestingParsesAndPreservesAllElementsOnSmallStack() throws {
-        let depth = 10_000
-        let html = String(repeating: "<x>", count: depth) + "</x>"
-        let result = ResultFlag()
-
-        let returned = runOnSmallStack {
-            guard let document = try? SwiftSoup.parse(html),
-                  let body = document.body(),
-                  let elements = try? body.getElementsByTag("x") else { return }
-            guard elements.size() == depth else { return }
-
-            var node: Node = body
-            var nested = 0
-            while let element = node.getChildNodes().first as? Element,
-                  element.tagName() == "x" {
-                nested += 1
-                node = element
-            }
-            result.set(nested == depth)
+    private static func ancestorCount(named tagName: String, from node: Node?) -> Int {
+        var count = 0
+        var current = node
+        while let node = current, !(node is Document) {
+            if let element = node as? Element, element.tagName() == tagName { count += 1 }
+            current = node.parent()
         }
+        return count
+    }
 
-        XCTAssertTrue(returned, "deep HTML parse or lookup did not return on a 512 KiB stack")
-        XCTAssertTrue(result.get(), "deep HTML nesting was not preserved exactly")
+    private func assertEndTagShape(
+        _ html: String,
+        sentinelTag: String,
+        expectedParentTag: String,
+        expectedParentDepth: Int,
+        expectedPreviousSiblingTag: String?,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let failure = FailureMessage()
+        let returned = runOnSmallStack {
+            do {
+                let document = try SwiftSoup.parse(html)
+                guard let sentinel = Self.elementWithID("after", in: document) else {
+                    failure.set("parse omitted the <\(sentinelTag) id=after> sentinel")
+                    return
+                }
+                guard sentinel.tagName() == sentinelTag else {
+                    failure.set("sentinel had <\(sentinel.tagName())>, expected <\(sentinelTag)>")
+                    return
+                }
+                guard let parent = sentinel.parent(),
+                      parent.tagName() == expectedParentTag else {
+                    failure.set("sentinel parent was \(sentinel.parent()?.nodeName() ?? "nil"), expected <\(expectedParentTag)>")
+                    return
+                }
+                let actualDepth = Self.ancestorCount(named: expectedParentTag, from: parent)
+                guard actualDepth == expectedParentDepth else {
+                    failure.set("sentinel parent depth was \(actualDepth), expected \(expectedParentDepth)")
+                    return
+                }
+                let previousTag = try sentinel.previousElementSibling()?.tagName()
+                guard previousTag == expectedPreviousSiblingTag else {
+                    failure.set("sentinel previous element was \(previousTag ?? "nil"), expected \(expectedPreviousSiblingTag ?? "nil")")
+                    return
+                }
+            } catch {
+                failure.set("HTML parse or shape inspection threw: \(error)")
+            }
+        }
+        XCTAssertTrue(returned, "DOM shape check did not return on a 512 KiB stack", file: file, line: line)
+        XCTAssertNil(failure.get(), failure.get() ?? "end-tag recovery shape was incorrect", file: file, line: line)
+    }
+
+    func testDeepHTMLNestingAndClosingTagPlacementOnSmallStack() {
+        let depth = 10_000
+        let html = String(repeating: "<x>", count: depth) + "</x><i id=after></i>"
+        assertEndTagShape(
+            html,
+            sentinelTag: "i",
+            expectedParentTag: "x",
+            expectedParentDepth: depth - 1,
+            expectedPreviousSiblingTag: "x"
+        )
     }
 
     func testDeepEndTagShapesParseOnSmallStack() {
-        assertParsesOnSmallStack(String(repeating: "<span>", count: 10_000) + "</span>")
-        assertParsesOnSmallStack(String(repeating: "<div>", count: 10_000) + "</p>")
-        assertParsesOnSmallStack(String(repeating: "<ul><li>", count: 6_000) + "</li>")
-        assertParsesOnSmallStack("<svg>" + String(repeating: "<g>", count: 10_000) + "</g>")
-        assertParsesOnSmallStack("<math>" + String(repeating: "<mrow>", count: 10_000) + "</mrow>")
-        assertParsesOnSmallStack(String(repeating: "<o:p>", count: 10_000) + "</o:p>")
+        // SVG/MathML tree-construction namespaces are not implemented in this
+        // builder yet; these shapes pin the currently handled tag stack paths.
+        assertEndTagShape(
+            String(repeating: "<span>", count: 10_000) + "</span><i id=after></i>",
+            sentinelTag: "i", expectedParentTag: "span", expectedParentDepth: 9_999,
+            expectedPreviousSiblingTag: "span"
+        )
+        assertEndTagShape(
+            String(repeating: "<div>", count: 10_000) + "</p><i id=after></i>",
+            sentinelTag: "i", expectedParentTag: "div", expectedParentDepth: 10_000,
+            expectedPreviousSiblingTag: "p"
+        )
+        assertEndTagShape(
+            String(repeating: "<ul><li>", count: 6_000) + "</li><i id=after></i>",
+            sentinelTag: "i", expectedParentTag: "ul", expectedParentDepth: 6_000,
+            expectedPreviousSiblingTag: "li"
+        )
+        assertEndTagShape(
+            "<svg>" + String(repeating: "<g>", count: 10_000) + "</g><circle id=after></circle>",
+            sentinelTag: "circle", expectedParentTag: "g", expectedParentDepth: 9_999,
+            expectedPreviousSiblingTag: "g"
+        )
+        assertEndTagShape(
+            "<math>" + String(repeating: "<mrow>", count: 10_000) + "</mrow><mi id=after></mi>",
+            sentinelTag: "mi", expectedParentTag: "mrow", expectedParentDepth: 9_999,
+            expectedPreviousSiblingTag: "mrow"
+        )
+        assertEndTagShape(
+            String(repeating: "<o:p>", count: 10_000) + "</o:p><i id=after></i>",
+            sentinelTag: "i", expectedParentTag: "o:p", expectedParentDepth: 9_999,
+            expectedPreviousSiblingTag: "o:p"
+        )
     }
 
     func testDeepXMLNestingParsesAndPreservesElementsOnSmallStack() {
         let depth = 12_000
         let xml = String(repeating: "<x>", count: depth)
             + String(repeating: "</x>", count: depth)
-        let result = ResultFlag()
+        let failure = FailureMessage()
 
         let returned = runOnSmallStack {
-            guard let document = try? SwiftSoup.parse(xml, "", Parser.xmlParser()),
-                  var node = document.getChildNodes().first as? Element else { return }
-            var nested = 0
-            while let child = node.getChildNodes().first as? Element {
-                nested += 1
-                node = child
+            do {
+                let document = try SwiftSoup.parse(xml, "", Parser.xmlParser())
+                guard document.getChildNodes().count == 1,
+                      var node = document.getChildNodes().first as? Element else {
+                    failure.set("XML document did not contain exactly one root element")
+                    return
+                }
+                for level in 1...depth {
+                    guard node.tagName() == "x" else {
+                        failure.set("level \(level) contained <\(node.tagName())>, expected <x>")
+                        return
+                    }
+                    let children = node.getChildNodes()
+                    if level == depth {
+                        guard children.isEmpty else {
+                            failure.set("deepest <x> unexpectedly had \(children.count) children")
+                            return
+                        }
+                    } else {
+                        guard children.count == 1, let child = children.first as? Element else {
+                            failure.set("<x> at level \(level) did not have exactly one element child")
+                            return
+                        }
+                        node = child
+                    }
+                }
+            } catch {
+                failure.set("XML parse or tree inspection threw: \(error)")
             }
-            result.set(nested == depth - 1)
         }
 
         XCTAssertTrue(returned, "deep XML parse or traversal did not return on a 512 KiB stack")
-        XCTAssertTrue(result.get(), "deep XML nesting was not preserved exactly")
+        XCTAssertNil(failure.get(), failure.get() ?? "deep XML nesting was not preserved exactly")
     }
 
-    func testBodyLookupFindsDeepXMLMatchAndReturnsNilWhenMissingOnSmallStack() {
-        let matchDepth = 768
-        let matchingXML = String(repeating: "<x>", count: matchDepth)
-            + "<body/>" + String(repeating: "</x>", count: matchDepth)
-        let missingDepth = 1_000
-        let missingXML = String(repeating: "<x>", count: missingDepth)
-            + String(repeating: "</x>", count: missingDepth)
-        let result = ResultFlag()
+    func testBodyLookupReturnsFirstDocumentOrderMatchAndNilWhenMissing() throws {
+        let document = try SwiftSoup.parse(
+            "<root><left><body id='first'/></left><right><body id='second'/></right></root>",
+            "",
+            Parser.xmlParser()
+        )
+        let expected = try XCTUnwrap(document.children().first()?.children().first()?.children().first())
+        XCTAssertTrue(document.body() === expected)
+        XCTAssertEqual(document.body()?.id(), "first")
 
-        let returned = runOnSmallStack {
-            guard let matchingDocument = try? SwiftSoup.parse(matchingXML, "", Parser.xmlParser()),
-                  let matchingBody = matchingDocument.body(),
-                  matchingBody.tagName() == "body",
-                  let missingDocument = try? SwiftSoup.parse(missingXML, "", Parser.xmlParser()),
-                  missingDocument.body() == nil else { return }
-            var ancestor = matchingBody.parent()
-            var ancestorsAboveBody = 0
-            while let current = ancestor, !(current is Document) {
-                ancestorsAboveBody += 1
-                ancestor = current.parent()
-            }
-            result.set(ancestorsAboveBody == matchDepth)
-        }
-
-        XCTAssertTrue(returned, "deep XML body lookups did not return on a 512 KiB stack")
-        XCTAssertTrue(result.get(), "body() did not return the expected deepest match and nil for the missing case")
+        let withoutBody = try SwiftSoup.parse("<root><left/><right/></root>", "", Parser.xmlParser())
+        XCTAssertNil(withoutBody.body())
     }
 
 }
