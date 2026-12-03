@@ -185,11 +185,13 @@ final class DeepParseStackSafetyTest: XCTestCase {
 
     func testBodyLookupReturnsFirstDocumentOrderMatchAndNilWhenMissing() throws {
         let document = try SwiftSoup.parse(
-            "<root><left><body id='first'/></left><right><body id='second'/></right></root>",
+            "<root><left><branch><branch><body id='first'/></branch></branch></left><right><body id='second'/></right></root>",
             "",
             Parser.xmlParser()
         )
-        let expected = try XCTUnwrap(document.children().first()?.children().first()?.children().first())
+        let expected = try XCTUnwrap(
+            document.children().first()?.children().first()?.children().first()?.children().first()?.children().first()
+        )
         XCTAssertTrue(document.body() === expected)
         XCTAssertEqual(document.body()?.id(), "first")
 
@@ -203,16 +205,14 @@ final class DeepParseStackSafetyTest: XCTestCase {
             XCTAssertEqual(wrapper.tagName(), "div", "wrapper at level \(level)", file: file, line: line)
             let children = wrapper.getChildNodes()
             XCTAssertEqual(children.count, 1, "wrapper at level \(level) should contain only the next wrapper", file: file, line: line)
-            guard children.count == 1, let child = children[0] as? Element else { return }
-            wrapper = child
+            wrapper = try XCTUnwrap(children.first as? Element, "wrapper at level \(level) must contain an element", file: file, line: line)
         }
 
         XCTAssertEqual(wrapper.tagName(), "div", "deepest wrapper", file: file, line: line)
         let children = wrapper.getChildNodes()
         XCTAssertEqual(children.count, 2, "table and following paragraph should be siblings", file: file, line: line)
-        guard children.count == 2,
-              let table = children[0] as? Element,
-              let paragraph = children[1] as? Element else { return }
+        let table = try XCTUnwrap(children.first as? Element, "deepest wrapper must start with a table", file: file, line: line)
+        let paragraph = try XCTUnwrap(children.dropFirst().first as? Element, "deepest wrapper must have a following element", file: file, line: line)
         XCTAssertEqual(table.tagName(), "table", file: file, line: line)
         XCTAssertEqual(paragraph.tagName(), "p", file: file, line: line)
         XCTAssertTrue(table.parent() === wrapper, file: file, line: line)
@@ -223,35 +223,38 @@ final class DeepParseStackSafetyTest: XCTestCase {
 
         let tableChildren = table.getChildNodes()
         XCTAssertEqual(tableChildren.count, 1, "table should receive an implied tbody", file: file, line: line)
-        guard tableChildren.count == 1,
-              let tbody = tableChildren[0] as? Element else { return }
+        let tbody = try XCTUnwrap(tableChildren.first as? Element, "table child should be tbody", file: file, line: line)
         XCTAssertEqual(tbody.tagName(), "tbody", file: file, line: line)
         let bodyRows = tbody.getChildNodes()
         XCTAssertEqual(bodyRows.count, 1, "implied tbody should contain one row", file: file, line: line)
-        guard bodyRows.count == 1,
-              let row = bodyRows[0] as? Element else { return }
+        let row = try XCTUnwrap(bodyRows.first as? Element, "tbody child should be tr", file: file, line: line)
         XCTAssertEqual(row.tagName(), "tr", file: file, line: line)
         let cells = row.getChildNodes()
-        XCTAssertEqual(cells.count, 1, "implied row should contain one cell", file: file, line: line)
-        guard cells.count == 1, let cell = cells[0] as? Element else { return }
-        XCTAssertEqual(cell.tagName(), "td", file: file, line: line)
-        XCTAssertEqual(try cell.text(), "cell", file: file, line: line)
+        XCTAssertEqual(cells.count, 2, "the next td should close the first cell and produce a second", file: file, line: line)
+        let firstCell = try XCTUnwrap(cells.first as? Element, "first row child should be a cell", file: file, line: line)
+        let secondCell = try XCTUnwrap(cells.dropFirst().first as? Element, "second row child should be a cell", file: file, line: line)
+        XCTAssertEqual(firstCell.tagName(), "td", file: file, line: line)
+        XCTAssertEqual(secondCell.tagName(), "td", file: file, line: line)
+        XCTAssertEqual(try firstCell.text(), "one", file: file, line: line)
+        XCTAssertEqual(try secondCell.text(), "two", file: file, line: line)
     }
 
     func testDeepContainersPreserveImplicitTableStructureInDocumentsAndFragments() throws {
         let depth = 560
         let nestedContent = String(repeating: "<div>", count: depth)
-            + "<table><tr><td>cell</table><p id='after-table'>tail</p>"
+            + "<table><td>one<td>two</table><p id='after-table'>tail</p>"
             + String(repeating: "</div>", count: depth)
 
         let document = try SwiftSoup.parse("<div id='host'>\(nestedContent)</div>")
         let host = try XCTUnwrap(document.getElementById("host"))
-        try assertDeepContainerShape(host.getChildNodes().first as? Element, depth: depth)
+        let documentChildren = host.getChildNodes()
+        XCTAssertEqual(documentChildren.count, 1, "document host should contain only the wrapper tree")
+        try assertDeepContainerShape(try XCTUnwrap(documentChildren.first as? Element, "document host child must be a wrapper"), depth: depth)
 
         let context = try Element(Tag.valueOf("div"), "")
         let fragment = try Parser.parseFragment(nestedContent, context, [])
         XCTAssertEqual(fragment.count, 1, "fragment should retain one outer wrapper")
-        try assertDeepContainerShape(fragment.first as? Element, depth: depth)
+        try assertDeepContainerShape(try XCTUnwrap(fragment.first as? Element, "fragment root must be a wrapper"), depth: depth)
     }
 
 }
