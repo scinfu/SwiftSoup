@@ -758,6 +758,17 @@ class SelectorTest: XCTestCase {
 		try XCTAssertEqual("Four", ps.get(2).text())
 	}
 
+	func testPseudoLessThanSkipsSelectRoot() throws {
+		let doc: Document = try SwiftSoup.parse("<div id=a><p>One</p><p>Two</p></div>")
+		let all: Elements = try doc.select(":lt(1)")
+		XCTAssertEqual(["html", "head", "div", "p"], all.array().map { $0.tagName() })
+
+		let div: Element = try XCTUnwrap(doc.select("div").first())
+		let inDiv: Elements = try div.select(":lt(1)")
+		XCTAssertEqual(1, inDiv.size())
+		try XCTAssertEqual("One", inDiv.get(0).text())
+	}
+
 	func testPseudoGreaterThan() throws {
 		let doc: Document = try SwiftSoup.parse("<div><p>One</p><p>Two</p><p>Three</p></div><div><p>Four</p>")
 		let ps: Elements = try doc.select("div p:gt(0)")
