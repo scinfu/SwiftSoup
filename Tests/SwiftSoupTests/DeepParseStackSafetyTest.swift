@@ -40,16 +40,6 @@ final class DeepParseStackSafetyTest: XCTestCase {
         return nil
     }
 
-    private static func ancestorCount(named tagName: String, from node: Node?) -> Int {
-        var count = 0
-        var current = node
-        while let node = current, !(node is Document) {
-            if let element = node as? Element, element.tagName() == tagName { count += 1 }
-            current = node.parent()
-        }
-        return count
-    }
-
     private static func deepXMLShapeFailure(_ xml: String, depth: Int) throws -> String? {
         let document = try SwiftSoup.parse(xml, "", Parser.xmlParser())
         let documentChildren = document.getChildNodes()
@@ -114,8 +104,9 @@ final class DeepParseStackSafetyTest: XCTestCase {
     private func assertEndTagShape(
         _ html: String,
         sentinelTag: String,
-        expectedParentTag: String,
-        expectedParentDepth: Int,
+        expectedAncestorPattern: [String],
+        expectedPatternRepeats: Int,
+        expectedOuterAncestors: [String] = [],
         expectedPreviousSiblingTag: String?,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -132,15 +123,33 @@ final class DeepParseStackSafetyTest: XCTestCase {
                     failure.set("sentinel had <\(sentinel.tagName())>, expected <\(sentinelTag)>")
                     return
                 }
-                guard let parent = sentinel.parent(),
-                      parent.tagName() == expectedParentTag else {
-                    failure.set("sentinel parent was \(sentinel.parent()?.nodeName() ?? "nil"), expected <\(expectedParentTag)>")
+                guard let body = document.body(),
+                      !expectedAncestorPattern.isEmpty,
+                      expectedPatternRepeats >= 0,
+                      expectedOuterAncestors.last == "body" else {
+                    failure.set("expected ancestor path must end at the document body")
                     return
                 }
-                let actualDepth = Self.ancestorCount(named: expectedParentTag, from: parent)
-                guard actualDepth == expectedParentDepth else {
-                    failure.set("sentinel parent depth was \(actualDepth), expected \(expectedParentDepth)")
-                    return
+                let repeatedAncestorCount = expectedAncestorPattern.count * expectedPatternRepeats
+                let expectedAncestorCount = repeatedAncestorCount + expectedOuterAncestors.count
+                var current = sentinel.parent()
+                for index in 0..<expectedAncestorCount {
+                    let expectedTag = index < repeatedAncestorCount
+                        ? expectedAncestorPattern[index % expectedAncestorPattern.count]
+                        : expectedOuterAncestors[index - repeatedAncestorCount]
+                    guard let ancestor = current else {
+                        failure.set("ancestor at position \(index + 1) was \(current?.nodeName() ?? "nil"), expected <\(expectedTag)>")
+                        return
+                    }
+                    guard ancestor.nodeName() == expectedTag else {
+                        failure.set("ancestor at position \(index + 1) was <\(ancestor.nodeName())>, expected <\(expectedTag)>")
+                        return
+                    }
+                    if expectedTag == "body" && index == expectedAncestorCount - 1 && ancestor !== body {
+                        failure.set("ancestor path ended at a different body element")
+                        return
+                    }
+                    current = ancestor.parent()
                 }
                 let previousTag = try sentinel.previousElementSibling()?.tagName()
                 guard previousTag == expectedPreviousSiblingTag else {
@@ -161,8 +170,9 @@ final class DeepParseStackSafetyTest: XCTestCase {
         assertEndTagShape(
             html,
             sentinelTag: "i",
-            expectedParentTag: "x",
-            expectedParentDepth: depth - 1,
+            expectedAncestorPattern: ["x"],
+            expectedPatternRepeats: depth - 1,
+            expectedOuterAncestors: ["body"],
             expectedPreviousSiblingTag: "x"
         )
     }
@@ -172,32 +182,38 @@ final class DeepParseStackSafetyTest: XCTestCase {
         // builder yet; these shapes pin the currently handled tag stack paths.
         assertEndTagShape(
             String(repeating: "<span>", count: 10_000) + "</span><i id=after></i>",
-            sentinelTag: "i", expectedParentTag: "span", expectedParentDepth: 9_999,
+            sentinelTag: "i", expectedAncestorPattern: ["span"], expectedPatternRepeats: 9_999,
+            expectedOuterAncestors: ["body"],
             expectedPreviousSiblingTag: "span"
         )
         assertEndTagShape(
             String(repeating: "<div>", count: 10_000) + "</p><i id=after></i>",
-            sentinelTag: "i", expectedParentTag: "div", expectedParentDepth: 10_000,
+            sentinelTag: "i", expectedAncestorPattern: ["div"], expectedPatternRepeats: 10_000,
+            expectedOuterAncestors: ["body"],
             expectedPreviousSiblingTag: "p"
         )
         assertEndTagShape(
             String(repeating: "<ul><li>", count: 6_000) + "</li><i id=after></i>",
-            sentinelTag: "i", expectedParentTag: "ul", expectedParentDepth: 6_000,
+            sentinelTag: "i", expectedAncestorPattern: ["ul", "li"], expectedPatternRepeats: 5_999,
+            expectedOuterAncestors: ["ul", "body"],
             expectedPreviousSiblingTag: "li"
         )
         assertEndTagShape(
             "<svg>" + String(repeating: "<g>", count: 10_000) + "</g><circle id=after></circle>",
-            sentinelTag: "circle", expectedParentTag: "g", expectedParentDepth: 9_999,
+            sentinelTag: "circle", expectedAncestorPattern: ["g"], expectedPatternRepeats: 9_999,
+            expectedOuterAncestors: ["svg", "body"],
             expectedPreviousSiblingTag: "g"
         )
         assertEndTagShape(
             "<math>" + String(repeating: "<mrow>", count: 10_000) + "</mrow><mi id=after></mi>",
-            sentinelTag: "mi", expectedParentTag: "mrow", expectedParentDepth: 9_999,
+            sentinelTag: "mi", expectedAncestorPattern: ["mrow"], expectedPatternRepeats: 9_999,
+            expectedOuterAncestors: ["math", "body"],
             expectedPreviousSiblingTag: "mrow"
         )
         assertEndTagShape(
             String(repeating: "<o:p>", count: 10_000) + "</o:p><i id=after></i>",
-            sentinelTag: "i", expectedParentTag: "o:p", expectedParentDepth: 9_999,
+            sentinelTag: "i", expectedAncestorPattern: ["o:p"], expectedPatternRepeats: 9_999,
+            expectedOuterAncestors: ["body"],
             expectedPreviousSiblingTag: "o:p"
         )
     }
