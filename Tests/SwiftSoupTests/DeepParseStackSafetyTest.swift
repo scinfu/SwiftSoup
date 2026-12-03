@@ -50,6 +50,76 @@ final class DeepParseStackSafetyTest: XCTestCase {
         return count
     }
 
+    private static func deepXMLShapeFailure(_ xml: String, depth: Int) throws -> String? {
+        let document = try SwiftSoup.parse(xml, "", Parser.xmlParser())
+        let documentChildren = document.getChildNodes()
+        guard documentChildren.count == 1,
+              let root = documentChildren.first as? Element,
+              root.tagName() == "root" else {
+            return "XML document should contain only the root element"
+        }
+
+        let rootChildren = root.getChildNodes()
+        guard rootChildren.count == 2,
+              let firstWrapper = rootChildren.first as? Element,
+              firstWrapper.tagName() == "x",
+              let fullUnwind = rootChildren.dropFirst().first as? Element,
+              fullUnwind.tagName() == "full",
+              fullUnwind.id() == "full",
+              fullUnwind.parent() === root else {
+            return "full-unwind marker should follow the outermost wrapper under root"
+        }
+
+        let partialOwnerDepth = depth - (depth / 2 - 1)
+        var current = firstWrapper
+        var partialOwner: Element?
+        var deepest: Element?
+        var deepMarker: Element?
+        var partialMarker: Element?
+        for level in 1...depth {
+            guard current.tagName() == "x" else {
+                return "level \(level) contained <\(current.tagName())>, expected <x>"
+            }
+            let children = current.getChildNodes()
+            let expectedChildCount = level == partialOwnerDepth ? 2 : 1
+            guard children.count == expectedChildCount,
+                  let firstChild = children.first as? Element else {
+                return "wrapper at level \(level) had \(children.count) children, expected \(expectedChildCount)"
+            }
+
+            if level == partialOwnerDepth {
+                guard let marker = children.dropFirst().first as? Element,
+                      marker.tagName() == "partial",
+                      marker.id() == "partial",
+                      marker.parent() === current else {
+                    return "partial-unwind marker should follow the remaining nested wrapper at level \(level)"
+                }
+                partialOwner = current
+                partialMarker = marker
+            }
+            if level == depth {
+                guard firstChild.tagName() == "deep",
+                      firstChild.id() == "deep",
+                      firstChild.parent() === current,
+                      firstChild.getChildNodes().isEmpty else {
+                    return "deep marker should be the leaf under the deepest wrapper"
+                }
+                deepest = current
+                deepMarker = firstChild
+            } else {
+                guard firstChild.tagName() == "x" else {
+                    return "wrapper at level \(level) did not continue with the nested x chain"
+                }
+                current = firstChild
+            }
+        }
+
+        guard partialOwner != nil, partialMarker != nil, deepest != nil, deepMarker != nil else {
+            return "deep, partial-unwind, or full-unwind marker was not reached"
+        }
+        return nil
+    }
+
     private func assertEndTagShape(
         _ html: String,
         sentinelTag: String,
@@ -143,36 +213,19 @@ final class DeepParseStackSafetyTest: XCTestCase {
 
     func testDeepXMLNestingParsesAndPreservesElementsOnSmallStack() {
         let depth = 12_000
-        let xml = String(repeating: "<x>", count: depth)
-            + String(repeating: "</x>", count: depth)
+        let partialClosures = depth / 2 - 1
+        let xml = "<root>" + String(repeating: "<x>", count: depth)
+            + "<deep id='deep'/>"
+            + String(repeating: "</x>", count: partialClosures)
+            + "<partial id='partial'/>"
+            + String(repeating: "</x>", count: depth - partialClosures)
+            + "<full id='full'/></root>"
         let failure = FailureMessage()
 
         let returned = runOnSmallStack {
             do {
-                let document = try SwiftSoup.parse(xml, "", Parser.xmlParser())
-                guard document.getChildNodes().count == 1,
-                      var node = document.getChildNodes().first as? Element else {
-                    failure.set("XML document did not contain exactly one root element")
-                    return
-                }
-                for level in 1...depth {
-                    guard node.tagName() == "x" else {
-                        failure.set("level \(level) contained <\(node.tagName())>, expected <x>")
-                        return
-                    }
-                    let children = node.getChildNodes()
-                    if level == depth {
-                        guard children.isEmpty else {
-                            failure.set("deepest <x> unexpectedly had \(children.count) children")
-                            return
-                        }
-                    } else {
-                        guard children.count == 1, let child = children.first as? Element else {
-                            failure.set("<x> at level \(level) did not have exactly one element child")
-                            return
-                        }
-                        node = child
-                    }
+                if let problem = try Self.deepXMLShapeFailure(xml, depth: depth) {
+                    failure.set(problem)
                 }
             } catch {
                 failure.set("XML parse or tree inspection threw: \(error)")
@@ -189,9 +242,7 @@ final class DeepParseStackSafetyTest: XCTestCase {
             "",
             Parser.xmlParser()
         )
-        let expected = try XCTUnwrap(
-            document.children().first()?.children().first()?.children().first()?.children().first()?.children().first()
-        )
+        let expected = try XCTUnwrap(document.getElementById("first"))
         XCTAssertTrue(document.body() === expected)
         XCTAssertEqual(document.body()?.id(), "first")
 
