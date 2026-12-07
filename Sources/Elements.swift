@@ -353,10 +353,7 @@ open class Elements: NSCopying {
 	*/
 	@discardableResult
 	open func before(_ html: String)throws->Elements {
-		for element: Element in this {
-			try element.before(html)
-		}
-		return self
+		return try insertSiblingHtml(html, before: true)
 	}
 
 	/**
@@ -367,8 +364,34 @@ open class Elements: NSCopying {
 	*/
 	@discardableResult
 	open func after(_ html: String)throws->Elements {
-		for element: Element in this {
-			try element.after(html)
+		return try insertSiblingHtml(html, before: false)
+	}
+
+	private func insertSiblingHtml(_ html: String, before: Bool) throws -> Elements {
+		guard RemovalPreflight.hasNativeStorage(this), this.count > 1 else {
+			for element: Element in this {
+				if before { try element.before(html) } else { try element.after(html) }
+			}
+			return self
+		}
+		let elements = this
+		if before { try elements[0].before(html) } else { try elements[0].after(html) }
+		let remaining = elements.dropFirst()
+		guard remaining.count > 1,
+		      remaining.allSatisfy({ $0.parentNode != nil }),
+		      let groups = RemovalPreflight.groups(for: remaining) else {
+			for element in remaining {
+				if before { try element.before(html) } else { try element.after(html) }
+			}
+			return self
+		}
+		for group in groups {
+			if group.range.count == 1 {
+				let element = elements[group.range.lowerBound]
+				if before { try element.before(html) } else { try element.after(html) }
+			} else {
+				try group.parent.insertSiblingHtmlBatch(elements[group.range], html: html, before: before)
+			}
 		}
 		return self
 	}
@@ -430,8 +453,29 @@ open class Elements: NSCopying {
 	*/
 	@discardableResult
 	open func unwrap()throws->Elements {
-		for element: Element in this {
-			try element.unwrap()
+		guard RemovalPreflight.hasNativeStorage(this), this.count > 1 else {
+			for element: Element in this {
+				try element.unwrap()
+			}
+			return self
+		}
+		let elements = this
+		try elements[0].unwrap()
+		let remaining = elements.dropFirst()
+		guard remaining.count > 1,
+		      remaining.allSatisfy({ $0.parentNode != nil }),
+		      let groups = RemovalPreflight.groups(for: remaining) else {
+			for element in remaining {
+				try element.unwrap()
+			}
+			return self
+		}
+		for group in groups {
+			if group.range.count == 1 {
+				try elements[group.range.lowerBound].unwrap()
+			} else {
+				try group.parent.unwrapChildren(elements[group.range])
+			}
 		}
 		return self
 	}
@@ -628,7 +672,22 @@ open class Elements: NSCopying {
 	open func parents() -> Elements {
 		let combo: OrderedSet<Element> = OrderedSet<Element>()
 		for e: Element in this {
-			combo.append(contentsOf: e.parents().array())
+			if RemovalPreflight.hasBuiltInRemoval(e) {
+				var current = e.parentNode as? Element
+				while let parent = current, parent.tagNameUTF8() != Element.rootString {
+					if combo.contains(parent) {
+						break
+					}
+					combo.append(parent)
+					if !RemovalPreflight.hasBuiltInRemoval(parent) {
+						combo.append(contentsOf: parent.parents().array())
+						break
+					}
+					current = parent.parentNode as? Element
+				}
+			} else {
+				combo.append(contentsOf: e.parents().array())
+			}
 		}
 		return Elements(combo)
 	}
@@ -797,7 +856,7 @@ private enum RemovalPreflight {
         return groups
     }
 
-    private static func hasBuiltInRemoval(_ node: Node) -> Bool {
+    static func hasBuiltInRemoval(_ node: Node) -> Bool {
         let concreteType = type(of: node)
         return concreteType == Element.self || concreteType == FormElement.self || concreteType == Document.self
     }

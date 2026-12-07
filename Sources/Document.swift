@@ -191,21 +191,26 @@ open class Document: Element {
 
     // does not recurse.
     private func normaliseTextNodes(_ element: Element) throws {
-        var toMove: Array<Node> =  Array<Node>()
+        var toMove: [Node] = []
         for node: Node in element.childNodes {
-            if let tn = (node as? TextNode) {
-                if (!tn.isBlank()) {
+            if let tn = (node as? TextNode), !tn.isBlank() {
                 toMove.append(tn)
-                }
             }
         }
-
-        for i in (0..<toMove.count).reversed() {
-            let node: Node = toMove[i]
-            try element.removeChild(node)
-            try body()?.prependChild(TextNode(UTF8Arrays.whitespace, []))
-            try body()?.prependChild(node)
+        guard !toMove.isEmpty else { return }
+        guard let bodyEl = body() else {
+            for node in toMove.reversed() {
+                try element.removeChild(node)
+            }
+            return
         }
+        var prependBatch: [Node] = []
+        prependBatch.reserveCapacity(toMove.count * 2)
+        for node in toMove {
+            prependBatch.append(node)
+            prependBatch.append(TextNode(UTF8Arrays.whitespace, []))
+        }
+        try bodyEl.addChildren(0, prependBatch)
     }
 
     // merge multiple <head> or <body> contents into one, delete the remainder, and ensure they are owned by <html>
@@ -222,8 +227,8 @@ open class Document: Element {
                 try dupe.remove()
             }
 
-            for dupe: Node in toMove {
-                try master?.appendChild(dupe)
+            if let master, !toMove.isEmpty {
+                try master.addChildren(toMove)
             }
         }
         // ensure parented by <html>
