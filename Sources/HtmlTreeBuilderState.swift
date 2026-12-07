@@ -435,39 +435,29 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     tb.popStackToClose(name)
                     return true
                 }
-                let stack: Array<Element> = tb.stack
-                var i = stack.count
-                while i > 0 {
-                    i -= 1
-                    let node = stack[i]
-                    if let tagId {
-                        if node._tag.tagId == tagId {
-                            tb.generateImpliedEndTags(name)
-                            if let currentTagId = tb.currentElement()?._tag.tagId, currentTagId != tagId {
-                                tb.error(self)
-                            }
-                            if Constants.InBodyEndAdoptionFormatters.containsTagId(tagId) {
-                                tb.removeFromActiveFormattingElements(node)
-                            }
-                            tb.popStackToClose(name)
-                            break
-                        }
-                    } else if node.nodeNameUTF8().equals(name) {
-                        tb.generateImpliedEndTags(name)
-                        if let currentName = tb.currentElement()?.nodeNameUTF8(),
-                           !currentName.equals(name) {
+                let (found, hitSpecial) = tb.findAnyOtherEndTagTarget(name, tagId: tagId)
+                if let node = found {
+                    tb.generateImpliedEndTags(name)
+                    if let current = tb.currentElement() {
+                        if let tagId {
+                            if current._tag.tagId != tagId { tb.error(self) }
+                        } else if !current.nodeNameUTF8().equals(name) {
                             tb.error(self)
                         }
-                        if Constants.InBodyEndAdoptionFormatters.contains(name) {
+                    }
+                    if let tagId {
+                        if Constants.InBodyEndAdoptionFormatters.containsTagId(tagId) {
                             tb.removeFromActiveFormattingElements(node)
                         }
-                        tb.popStackToClose(name)
-                        break
+                    } else if Constants.InBodyEndAdoptionFormatters.contains(name) {
+                        tb.removeFromActiveFormattingElements(node)
                     }
-                    if (tb.isSpecial(node)) {
-                        tb.error(self)
-                        return false
-                    }
+                    tb.popStackToClose(name)
+                    return true
+                }
+                if hitSpecial {
+                    tb.error(self)
+                    return false
                 }
                 return true
             }
@@ -568,29 +558,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         didCloseLi = true
                     }
                     if !didCloseLi {
-                        let stack: Array<Element> = tb.stack
-                        var i = stack.count
-                        while i > 1 {
-                            i -= 1
-                            let el: Element = stack[i]
-                            let tagId = el._tag.tagId
-                            if tagId != .none {
-                                if tagId == .li {
-                                    try tb.processEndTag(UTF8Arrays.li)
-                                    break
-                                }
-                                if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.containsTagId(tagId)) {
-                                    break
-                                }
-                            } else {
-                                if el.nodeNameUTF8().equals(UTF8Arrays.li) {
-                                    try tb.processEndTag(UTF8Arrays.li)
-                                    break
-                                }
-                                if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.contains(el.nodeNameUTF8())) {
-                                    break
-                                }
-                            }
+                        if let el = tb.topNonLiBreakerSpecialElementAboveRoot(),
+                           el._tag.tagId == .li || el.nodeNameUTF8().equals(UTF8Arrays.li) {
+                            try tb.processEndTag(UTF8Arrays.li)
                         }
                     }
                     try closePIfInButtonScope()
@@ -612,28 +582,10 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         didCloseDdDt = true
                     }
                     if !didCloseDdDt {
-                        let stack: Array<Element> = tb.stack
-                        var i = stack.count
-                        while i > 1 {
-                            i -= 1
-                            let el: Element = stack[i]
+                        if let el = tb.topNonLiBreakerSpecialElementAboveRoot() {
                             let tagId = el._tag.tagId
-                            if tagId != .none {
-                                if tagId == .dd || tagId == .dt {
-                                    try tb.processEndTag(el.nodeNameUTF8())
-                                    break
-                                }
-                                if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.containsTagId(tagId)) {
-                                    break
-                                }
-                            } else {
-                                if tagId == .dd || tagId == .dt || Constants.DdDt.contains(el.nodeNameUTF8()) {
-                                    try tb.processEndTag(el.nodeNameUTF8())
-                                    break
-                                }
-                                if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.contains(el.nodeNameUTF8())) {
-                                    break
-                                }
+                            if tagId == .dd || tagId == .dt || (tagId == .none && Constants.DdDt.contains(el.nodeNameUTF8())) {
+                                try tb.processEndTag(el.nodeNameUTF8())
                             }
                         }
                     }
@@ -694,9 +646,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if let attrs = startTag._attributes,
                            let html = tb.getFromStack(UTF8Arrays.html) {
                             let htmlAttrs = html.getAttributes()!
-                            for attr in attrs.asList() where !htmlAttrs.hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
-                                htmlAttrs.put(attribute: attr)
-                            }
+                            htmlAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
                         }
                     }
                 case .body:
@@ -706,9 +656,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         startTag.ensureAttributes()
                         if let attrs = startTag._attributes {
                             let bodyAttrs = body.getAttributes()!
-                            for attr in attrs.asList() where !bodyAttrs.hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
-                                bodyAttrs.put(attribute: attr)
-                            }
+                            bodyAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
                         }
                     }
                 case .input:
@@ -755,29 +703,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     @inline(__always)
                     func handleLiStart() throws {
                         tb.framesetOk(false)
-                        let stack: Array<Element> = tb.stack
-                        var i = stack.count
-                        while i > 1 {
-                            i -= 1
-                            let el: Element = stack[i]
-                            let tagId = el._tag.tagId
-                            if tagId != .none {
-                                if tagId == .li {
-                                    try tb.processEndTag(UTF8Arrays.li)
-                                    break
-                                }
-                                if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.containsTagId(tagId)) {
-                                    break
-                                }
-                            } else {
-                                if el.nodeNameUTF8().equals(UTF8Arrays.li) {
-                                    try tb.processEndTag(UTF8Arrays.li)
-                                    break
-                                }
-                                if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.contains(el.nodeNameUTF8())) {
-                                    break
-                                }
-                            }
+                        if let el = tb.topNonLiBreakerSpecialElementAboveRoot(),
+                           el._tag.tagId == .li || el.nodeNameUTF8().equals(UTF8Arrays.li) {
+                            try tb.processEndTag(UTF8Arrays.li)
                         }
                         if (try tb.inButtonScope(UTF8Arrays.p)) {
                             try tb.processEndTag(UTF8Arrays.p)
@@ -959,28 +887,10 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try handleLiStart()
                         } else if Constants.DdDt.contains(nameSlice) {
                             tb.framesetOk(false)
-                            let stack: Array<Element> = tb.stack
-                            var i = stack.count
-                            while i > 1 {
-                                i -= 1
-                                let el: Element = stack[i]
+                            if let el = tb.topNonLiBreakerSpecialElementAboveRoot() {
                                 let tagId = el._tag.tagId
-                                if tagId != .none {
-                                    if tagId == .dd || tagId == .dt {
-                                        try tb.processEndTag(el.nodeNameUTF8())
-                                        break
-                                    }
-                                    if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.containsTagId(tagId)) {
-                                        break
-                                    }
-                                } else {
-                                    if Constants.DdDt.contains(el.nodeNameUTF8()) {
-                                        try tb.processEndTag(el.nodeNameUTF8())
-                                        break
-                                    }
-                                    if (tb.isSpecial(el) && !Constants.InBodyStartLiBreakers.contains(el.nodeNameUTF8())) {
-                                        break
-                                    }
+                                if tagId == .dd || tagId == .dt || (tagId == .none && Constants.DdDt.contains(el.nodeNameUTF8())) {
+                                    try tb.processEndTag(el.nodeNameUTF8())
                                 }
                             }
                             if (try tb.inButtonScope(UTF8Arrays.p)) {
@@ -1168,11 +1078,41 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             adopter = Element(formatEl!.tag(), tb.getBaseUri(), skipChildReserve: tb.isBulkBuilding)
                         }
                         adopter.treeBuilder = tb
-                        let childNodes: [Node] = furthestBlock!.getChildNodes()
-                        for childNode: Node in childNodes {
-                            try adopter.appendChild(childNode) // append will reparent. thus the clone to avoid concurrent mod.
+                        let furthest = furthestBlock!
+                        if !furthest.childNodes.isEmpty {
+                            // Bulk-transfer children in O(M) instead of repeated index-0
+                            // removeChild + reindexChildren calls during appendChild.
+                            let movedChildren = furthest.childNodes
+                            furthest.childNodes.removeAll(keepingCapacity: false)
+                            adopter.childNodes = movedChildren
+                            let isBulkBuilding = tb.isBulkBuilding
+                            var hadElementChild = false
+                            for index in movedChildren.indices {
+                                let child = movedChildren[index]
+                                child.setSiblingIndex(index)
+                                if isBulkBuilding {
+                                    child.treeBuilder = tb
+                                    child.parentNode = adopter
+                                } else {
+                                    child.parentNode = adopter
+                                    child.treeBuilder = tb
+                                    child.markSourceDirty()
+                                }
+                                if child is Element {
+                                    hadElementChild = true
+                                }
+                            }
+                            if !isBulkBuilding {
+                                furthest.markSourceDirty()
+                                if hadElementChild {
+                                    furthest.markQueryIndexesDirty()
+                                }
+                                furthest.bumpTextMutationVersion()
+                                adopter.markSourceDirty()
+                                adopter.bumpTextMutationVersion()
+                            }
                         }
-                        try furthestBlock?.appendChild(adopter)
+                        try furthest.appendChild(adopter)
                         tb.removeFromActiveFormattingElements(formatEl)
                         // todo: insert the element into the list of active formatting elements at the position of the aforementioned bookmark.
                         tb.removeFromStack(formatEl!)

@@ -242,23 +242,27 @@ public final class CharacterReader {
         guard pos > start else { return }
         
         var index = pos
-        var scalarLength = 1
+        let minIndex = max(start, pos - 4)
         
-        // Decode previous scalar from current position
-        while index > start {
+        // Decode previous scalar from current position (at most 4 UTF-8 bytes back).
+        while index > minIndex {
             index -= 1
             // UTF8 decoders buffer input; each new iterator needs fresh state.
             var utf8Decoder = UTF8()
             var iterator = input[index..<pos].makeIterator()
             switch utf8Decoder.decode(&iterator) {
             case .scalarValue(let scalar):
-                scalarLength = UTF8.width(scalar)
-                pos -= scalarLength
-                return
+                let scalarLength = UTF8.width(scalar)
+                if index + scalarLength == pos {
+                    pos = index
+                    return
+                }
             case .emptyInput, .error:
-                break // Continue moving back until a valid scalar is found
+                break // Continue moving back up to 4 bytes
             }
         }
+        // Invalid UTF-8 byte sequence: step back by one byte in O(1).
+        pos -= 1
     }
     
     public func advance() {
@@ -856,29 +860,72 @@ public final class CharacterReader {
     /// Compare the two pieces in place, without allocating a combined needle.
     @inline(__always)
     func containsAsciiCaseInsensitive(prefix: [UInt8], suffix: [UInt8]) -> Bool {
+        return firstIndexAsciiCaseInsensitive(prefix: prefix, suffix: suffix) != nil
+    }
+
+    @inline(__always)
+    func firstIndexAsciiCaseInsensitive(prefix: [UInt8], suffix: [UInt8]) -> Int? {
         let count = prefix.count + suffix.count
-        if count == 0 { return true }
-        guard count <= end - pos else { return false }
+        if count == 0 { return pos }
+        guard count <= end - pos else { return nil }
         @inline(__always)
         func lower(_ byte: UInt8) -> UInt8 {
             return byte >= 65 && byte <= 90 ? byte + 32 : byte
         }
-        let first = lower(prefix.first ?? suffix[0])
-        let lastStart = end - count
-        var candidate = pos
-        while candidate <= lastStart {
-            if lower(input[candidate]) == first {
-                var offset = 1
-                while offset < count {
-                    let expected = offset < prefix.count ? prefix[offset] : suffix[offset - prefix.count]
-                    if lower(input[candidate + offset]) != lower(expected) { break }
-                    offset += 1
+        let prefixCount = prefix.count
+        if count <= 8 {
+            let first = lower(prefix.first ?? suffix[0])
+            let lastStart = end - count
+            var candidate = pos
+            while candidate <= lastStart {
+                if lower(input[candidate]) == first {
+                    var offset = 1
+                    while offset < count {
+                        let expected = offset < prefixCount ? prefix[offset] : suffix[offset - prefixCount]
+                        if lower(input[candidate + offset]) != lower(expected) { break }
+                        offset += 1
+                    }
+                    if offset == count { return candidate }
                 }
-                if offset == count { return true }
+                candidate += 1
             }
-            candidate += 1
+            return nil
         }
-        return false
+        // Linear-time KMP for longer end-tag names.
+        var needle = [UInt8]()
+        needle.reserveCapacity(count)
+        for b in prefix { needle.append(lower(b)) }
+        for b in suffix { needle.append(lower(b)) }
+        var lps = [Int](repeating: 0, count: count)
+        var len = 0
+        var i = 1
+        while i < count {
+            if needle[i] == needle[len] {
+                len &+= 1
+                lps[i] = len
+                i &+= 1
+            } else if len != 0 {
+                len = lps[len - 1]
+            } else {
+                i &+= 1
+            }
+        }
+        var h = pos
+        var n = 0
+        while h < end {
+            if lower(input[h]) == needle[n] {
+                h &+= 1
+                n &+= 1
+                if n == count {
+                    return h - count
+                }
+            } else if n != 0 {
+                n = lps[n - 1]
+            } else {
+                h &+= 1
+            }
+        }
+        return nil
     }
 
     @inline(__always)
@@ -906,6 +953,16 @@ public final class CharacterReader {
             return input[pos...].firstIndex(of: transformedFirst) != nil
         }
         guard seq.count <= end - pos else { return false }
+        if seq.count > 8 {
+            var needle = [UInt8](repeating: 0, count: seq.count)
+            for idx in 0..<seq.count {
+                let b = seq[idx]
+                needle[idx] = upper
+                    ? ((b >= 97 && b <= 122) ? b &- 32 : b)
+                    : ((b >= 65 && b <= 90) ? b &+ 32 : b)
+            }
+            return nextIndexOf(needle) != nil
+        }
         let lastStart = end - seq.count
         var i = pos
         while i <= lastStart {
@@ -944,6 +1001,17 @@ public final class CharacterReader {
             return input[pos...].firstIndex(of: transformedFirst) != nil
         }
         guard totalCount <= end - pos else { return false }
+        if totalCount > 8 {
+            var needle = [UInt8]()
+            needle.reserveCapacity(totalCount)
+            for b in prefix {
+                needle.append(upper ? ((b >= 97 && b <= 122) ? b &- 32 : b) : ((b >= 65 && b <= 90) ? b &+ 32 : b))
+            }
+            for b in suffix {
+                needle.append(upper ? ((b >= 97 && b <= 122) ? b &- 32 : b) : ((b >= 65 && b <= 90) ? b &+ 32 : b))
+            }
+            return nextIndexOf(needle) != nil
+        }
         let lastStart = end - totalCount
         var i = pos
         let prefixCount = prefix.count
@@ -987,6 +1055,18 @@ public final class CharacterReader {
         return slice(start, end)
     }
     
+    private var cachedDecodedString: String? = nil
+
+    @inline(__always)
+    private func decodedInputString() -> String {
+        if let cachedDecodedString {
+            return cachedDecodedString
+        }
+        let decoded = String(decoding: input, as: UTF8.self)
+        cachedDecodedString = decoded
+        return decoded
+    }
+
     @inline(__always)
     public func nextIndexOf(_ c: UnicodeScalar) -> String.UTF8View.Index? {
         var buffer = [UInt8](repeating: 0, count: 4)
@@ -998,17 +1078,15 @@ public final class CharacterReader {
         if length == 0 { return nil }
         let target = Array(buffer[..<length])
         guard let targetIx = nextIndexOf(target) else { return nil }
-        let byteOffset = targetIx
-        let utf8View = String(decoding: input, as: UTF8.self).utf8
-        return utf8View.index(utf8View.startIndex, offsetBy: byteOffset)
+        let utf8View = decodedInputString().utf8
+        return utf8View.index(utf8View.startIndex, offsetBy: targetIx)
     }
     
     public func nextIndexOf(_ seq: String) -> String.UTF8View.Index? {
         let targetUtf8 = seq.utf8Array
         guard let targetIx = nextIndexOf(targetUtf8) else { return nil }
-        let byteOffset = targetIx
-        let utf8View = String(decoding: input, as: UTF8.self).utf8
-        return utf8View.index(utf8View.startIndex, offsetBy: byteOffset)
+        let utf8View = decodedInputString().utf8
+        return utf8View.index(utf8View.startIndex, offsetBy: targetIx)
     }
 
     public func nextIndexOf(_ targetUtf8: [UInt8]) -> Int? {
@@ -1047,6 +1125,40 @@ public final class CharacterReader {
                     return firstCharIx
                 }
                 start = firstCharIx + 1
+            }
+            return nil
+        }
+
+        if targetCount > 8 {
+            // Linear-time KMP avoids O(N*M) backtracking on repetitive needles.
+            var lps = [Int](repeating: 0, count: targetCount)
+            var len = 0
+            var i = 1
+            while i < targetCount {
+                if targetUtf8[i] == targetUtf8[len] {
+                    len &+= 1
+                    lps[i] = len
+                    i &+= 1
+                } else if len != 0 {
+                    len = lps[len - 1]
+                } else {
+                    i &+= 1
+                }
+            }
+            var h = pos
+            var n = 0
+            while h < end {
+                if input[h] == targetUtf8[n] {
+                    h &+= 1
+                    n &+= 1
+                    if n == targetCount {
+                        return h - targetCount
+                    }
+                } else if n != 0 {
+                    n = lps[n - 1]
+                } else {
+                    h &+= 1
+                }
             }
             return nil
         }

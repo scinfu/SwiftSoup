@@ -7,46 +7,6 @@
 
 import Foundation
 
-private enum AsciiSearch {
-    @inline(__always)
-    static func lower(_ byte: UInt8) -> UInt8 {
-        if byte >= 65 && byte <= 90 {
-            return byte &+ 32
-        }
-        return byte
-    }
-
-    @inline(__always)
-    static func containsCaseInsensitive(_ haystack: ArraySlice<UInt8>, needleLower: [UInt8]) -> Bool {
-        let needleCount = needleLower.count
-        if needleCount == 0 {
-            return true
-        }
-        let hayCount = haystack.count
-        if hayCount < needleCount {
-            return false
-        }
-        let lastStart = haystack.endIndex - needleCount
-        var i = haystack.startIndex
-        while i <= lastStart {
-            if lower(haystack[i]) == needleLower[0] {
-                var j = 1
-                while j < needleCount {
-                    if lower(haystack[i + j]) != needleLower[j] {
-                        break
-                    }
-                    j += 1
-                }
-                if j == needleCount {
-                    return true
-                }
-            }
-            i += 1
-        }
-        return false
-    }
-}
-
 /// Evaluates that an element matches the selector.
 open class Evaluator: @unchecked Sendable {
     public init () {}
@@ -60,6 +20,14 @@ open class Evaluator: @unchecked Sendable {
      */
     open func matches(_ root: Element, _ element: Element)throws->Bool {
         preconditionFailure("self method must be overridden")
+    }
+
+    internal func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+        return try matches(root, element)
+    }
+
+    internal var containsMutableOr: Bool {
+        return false
     }
 
     open func toString() -> String {
@@ -193,6 +161,13 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
+            if SelectorEvalContext.isBuiltInElement(element) {
+                guard let attributes = element.attributes else {
+                    return idBytes.isEmpty
+                }
+                let slice = try attributes.getIgnoreCaseSlice(key: Element.idString)
+                return slice.count == idBytes.count && slice.elementsEqual(idBytes)
+            }
             return idBytes == element.idUTF8()
         }
 
@@ -479,7 +454,7 @@ open class Evaluator: @unchecked Sendable {
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             if let slice = element.attrSlice(keyBytes) {
                 let string = slice.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
-                return pattern.matcher(in: string).find()
+                return pattern.hasMatch(in: string)
             }
             if !Element.isAbsAttributeKey(keyBytes) {
                 return false
@@ -487,7 +462,7 @@ open class Evaluator: @unchecked Sendable {
             let bytes = try element.attr(keyBytes)
             if bytes.isEmpty { return false }
             let string = String(decoding: bytes, as: UTF8.self)
-            return pattern.matcher(in: string).find()
+            return pattern.hasMatch(in: string)
         }
 
         public override func toString() -> String {
@@ -550,6 +525,16 @@ open class Evaluator: @unchecked Sendable {
             return try element !== root && element.elementSiblingIndex() < index
         }
 
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            guard element !== root else { return false }
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                return (info.siblingIndex[ObjectIdentifier(element)] ?? 0) < index
+            }
+            return try element.elementSiblingIndex() < index
+        }
+
         public override func toString() -> String {
             return ":lt(\(index))"
         }
@@ -568,6 +553,15 @@ open class Evaluator: @unchecked Sendable {
             return try element.elementSiblingIndex() > index
         }
 
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                return (info.siblingIndex[ObjectIdentifier(element)] ?? 0) > index
+            }
+            return try element.elementSiblingIndex() > index
+        }
+
         public override func toString() -> String {
             return ":gt(\(index))"
         }
@@ -583,6 +577,15 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
+            return try element.elementSiblingIndex() == index
+        }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                return (info.siblingIndex[ObjectIdentifier(element)] ?? 0) == index
+            }
             return try element.elementSiblingIndex() == index
         }
 
@@ -644,6 +647,28 @@ open class Evaluator: @unchecked Sendable {
             if (p == nil || (((p as? Document) != nil))) {return false}
 
             let pos: Int = try calculatePosition(root, element)
+            return matchesPosition(pos)
+        }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            let dynamicType = type(of: self)
+            guard dynamicType == IsNthChild.self
+                || dynamicType == IsNthLastChild.self
+                || dynamicType == IsNthOfType.self
+                || dynamicType == IsNthLastOfType.self
+                || dynamicType == IsFirstOfType.self
+                || dynamicType == IsLastOfType.self else {
+                return try matches(root, element)
+            }
+            let p: Element? = element.parent()
+            if (p == nil || (((p as? Document) != nil))) {return false}
+
+            let pos: Int = try calculatePosition(root, element, context)
+            return matchesPosition(pos)
+        }
+
+        @inline(__always)
+        internal func matchesPosition(_ pos: Int) -> Bool {
             guard pos > 0 else { return false }
             if a == 0 { return pos == b }
 
@@ -676,6 +701,9 @@ open class Evaluator: @unchecked Sendable {
         open func calculatePosition(_ root: Element, _ element: Element)throws->Int {
             preconditionFailure("self method must be overridden")
         }
+        internal func calculatePosition(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Int {
+            return try calculatePosition(root, element)
+        }
     }
 
     /**
@@ -691,6 +719,15 @@ open class Evaluator: @unchecked Sendable {
 
         public override func calculatePosition(_ root: Element, _ element: Element)throws->Int {
             return try element.elementSiblingIndex()+1
+        }
+
+        internal override func calculatePosition(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Int {
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                return (info.siblingIndex[ObjectIdentifier(element)] ?? 0) + 1
+            }
+            return try element.elementSiblingIndex() + 1
         }
 
         public override func getPseudoClass() -> String {
@@ -715,6 +752,15 @@ open class Evaluator: @unchecked Sendable {
                 i = l.children().array().count
             }
             return i - (try element.elementSiblingIndex())
+        }
+
+        internal override func calculatePosition(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Int {
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                return info.totalElements - (info.siblingIndex[ObjectIdentifier(element)] ?? 0)
+            }
+            return try calculatePosition(root, element)
         }
 
         public override func getPseudoClass() -> String {
@@ -744,6 +790,17 @@ open class Evaluator: @unchecked Sendable {
             return pos
         }
 
+        internal override func calculatePosition(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Int {
+            let dynamicType = type(of: self)
+            if (dynamicType == IsNthOfType.self || dynamicType == IsFirstOfType.self),
+               let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                return info.typePosition[ObjectIdentifier(element)] ?? 0
+            }
+            return calculatePosition(root, element)
+        }
+
         open override func getPseudoClass() -> String {
             return "nth-of-type"
         }
@@ -769,6 +826,19 @@ open class Evaluator: @unchecked Sendable {
             return pos
         }
 
+        internal override func calculatePosition(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Int {
+            let dynamicType = type(of: self)
+            if (dynamicType == IsNthLastOfType.self || dynamicType == IsLastOfType.self),
+               let context, SelectorEvalContext.isBuiltInElement(element),
+               let parent = element.parentNode as? Element,
+               let info = context.positionalInfo(for: parent) {
+                guard let rank = info.typePosition[ObjectIdentifier(element)] else { return 0 }
+                let total = info.typeCounts[ByteSlice.fromArray(element.tag().getNameUTF8())] ?? 0
+                return total - rank + 1
+            }
+            return try calculatePosition(root, element)
+        }
+
         open override func getPseudoClass() -> String {
             return "nth-last-of-type"
         }
@@ -780,10 +850,32 @@ open class Evaluator: @unchecked Sendable {
     public final class IsFirstChild: Evaluator, @unchecked Sendable {
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             let p = element.parent()
-            if element !== root, p != nil, !(p is Document) {
+            if element !== root, let p, !(p is Document) {
+                if SelectorEvalContext.isBuiltInElement(element),
+                   SelectorEvalContext.isBuiltInElement(p),
+                   p.childNodes.indices.contains(element.siblingIndex),
+                   p.childNodes[element.siblingIndex] === element {
+                    return (try element.previousElementSibling()) == nil
+                }
                 return (try element.elementSiblingIndex()) == 0
             }
             return false
+        }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            let p = element.parent()
+            guard element !== root, let p, !(p is Document) else { return false }
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let info = context.positionalInfo(for: p) {
+                return (info.siblingIndex[ObjectIdentifier(element)] ?? 0) == 0
+            }
+            if SelectorEvalContext.isBuiltInElement(element),
+               SelectorEvalContext.isBuiltInElement(p),
+               p.childNodes.indices.contains(element.siblingIndex),
+               p.childNodes[element.siblingIndex] === element {
+                return (try element.previousElementSibling()) == nil
+            }
+            return (try element.elementSiblingIndex()) == 0
         }
 
         public override func toString() -> String {
@@ -799,6 +891,14 @@ open class Evaluator: @unchecked Sendable {
     public final class IsRoot: Evaluator, @unchecked Sendable {
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             if root is Document {
+                if type(of: root) == Document.self {
+                    for node in root.childNodes {
+                        if let firstElement = node as? Element {
+                            return element === firstElement
+                        }
+                    }
+                    return false
+                }
                 // Empty and comment-only documents have no document element.
                 return element === root.children().first()
             }
@@ -826,6 +926,19 @@ open class Evaluator: @unchecked Sendable {
             }
             return element.siblingElements().isEmpty()
         }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            let p = element.parent()
+            guard let p, !(p is Document) else { return false }
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let info = context.positionalInfo(for: p) {
+                if info.totalElements == 0 { return true }
+                if info.totalElements == 1 { return info.siblingIndex[ObjectIdentifier(element)] != nil }
+                return false
+            }
+            return try matches(root, element)
+        }
+
         public override func toString() -> String {
             return ":only-child"
         }
@@ -843,6 +956,18 @@ open class Evaluator: @unchecked Sendable {
                 }
             }
             return pos == 1
+        }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            let p = element.parent()
+            guard let p, !(p is Document) else { return false }
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let info = context.positionalInfo(for: p) {
+                guard info.typePosition[ObjectIdentifier(element)] != nil else { return false }
+                let total = info.typeCounts[ByteSlice.fromArray(element.tag().getNameUTF8())] ?? 0
+                return total == 1
+            }
+            return try matches(root, element)
         }
 
         public override func toString() -> String {
@@ -962,12 +1087,36 @@ open class Evaluator: @unchecked Sendable {
      */
     public final class ContainsData: Evaluator, @unchecked Sendable {
         private let searchText: String
+        private let searchTextLowerUTF8: [UInt8]?
 
         public init(_ searchText: String) {
-            self.searchText = searchText.lowercased()
+            let lowered = searchText.lowercased()
+            self.searchText = lowered
+            let utf8 = [UInt8](lowered.utf8)
+            if utf8.allSatisfy({ $0 < TokeniserStateVars.asciiUpperLimitByte }) {
+                self.searchTextLowerUTF8 = utf8
+            } else {
+                self.searchTextLowerUTF8 = nil
+            }
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
+            guard !searchText.isEmpty else { return false }
+            if let needle = searchTextLowerUTF8, let asciiMatch = element.containsDataASCII(needle) {
+                return asciiMatch
+            }
+            return element.data().lowercased().contains(searchText)
+        }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            guard !searchText.isEmpty else { return false }
+            if let context, root === context.queryRoot,
+               let withData = context.elementsWithDataSubtree() {
+                guard withData.contains(ObjectIdentifier(element)) else { return false }
+            }
+            if let needle = searchTextLowerUTF8, let asciiMatch = element.containsDataASCII(needle) {
+                return asciiMatch
+            }
             return element.data().lowercased().contains(searchText)
         }
 
@@ -987,8 +1136,7 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
-            let m = try pattern.matcher(in: element.text())
-            return m.find()
+            return try pattern.hasMatch(in: element.text())
         }
 
         public override func toString() -> String {
@@ -1007,8 +1155,7 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
-            let m = pattern.matcher(in: element.ownText())
-            return m.find()
+            return pattern.hasMatch(in: element.ownText())
         }
 
         public override func toString() -> String {
@@ -1021,6 +1168,7 @@ open class Evaluator: @unchecked Sendable {
 // the built-in wrappers leading to them before sharing evaluator graphs.
 internal extension Evaluator {
     func isolatedCopyForCache() -> Evaluator {
+        guard containsMutableOr else { return self }
         if let disjunction = self as? CombiningEvaluator.Or {
             return CombiningEvaluator.Or(disjunction.evaluators.map { $0.isolatedCopyForCache() })
         }
@@ -1034,7 +1182,11 @@ internal extension Evaluator {
         if child === structural.evaluator { return self }
         if type(of: self) == StructuralEvaluator.Has.self {
             let has = self as! StructuralEvaluator.Has
-            return StructuralEvaluator.Has(child, followingSiblings: has.searchesFollowingSiblings)
+            return StructuralEvaluator.Has(
+                child,
+                followingSiblings: has.searchesFollowingSiblings,
+                immediateSiblingOnly: has.immediateSiblingOnly
+            )
         }
         if type(of: self) == StructuralEvaluator.Not.self { return StructuralEvaluator.Not(child) }
         if type(of: self) == StructuralEvaluator.Parent.self { return StructuralEvaluator.Parent(child) }

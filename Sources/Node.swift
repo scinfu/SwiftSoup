@@ -982,6 +982,7 @@ open class Node: Equatable, Hashable {
                     childEl.suppressQueryIndexDirty = prevSuppress
                     if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
                         childEl.isTagQueryIndexDirty = true
+                        childEl.tagQueryIndexIsComplete = false
                         childEl.isClassQueryIndexDirty = true
                         childEl.isIdQueryIndexDirty = true
                         childEl.isAttributeQueryIndexDirty = true
@@ -1009,7 +1010,9 @@ open class Node: Equatable, Hashable {
             if hadElement, let oldEl = oldParent as? Element {
                 oldEl.markQueryIndexesDirty()
             }
-            oldParent.textMutationRoot().textMutationVersion &+= removedIds.count
+            if oldParent.treeBuilder?.isBulkBuilding != true {
+                oldParent.textMutationRoot().textMutationVersion &+= removedIds.count
+            }
         }
     }
 
@@ -1032,6 +1035,7 @@ open class Node: Equatable, Hashable {
                     childEl.suppressQueryIndexDirty = prevSuppress
                     if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
                         childEl.isTagQueryIndexDirty = true
+                        childEl.tagQueryIndexIsComplete = false
                         childEl.isClassQueryIndexDirty = true
                         childEl.isIdQueryIndexDirty = true
                         childEl.isAttributeQueryIndexDirty = true
@@ -1049,7 +1053,9 @@ open class Node: Equatable, Hashable {
                 selfEl.markQueryIndexesDirty()
             }
             markSourceDirty()
-            bumpTextMutationVersion()
+            if treeBuilder?.isBulkBuilding != true {
+                bumpTextMutationVersion()
+            }
             return
         }
         for child in children {
@@ -1059,7 +1065,9 @@ open class Node: Equatable, Hashable {
             child.markSourceDirty()
         }
         markSourceDirty()
-        bumpTextMutationVersion()
+        if treeBuilder?.isBulkBuilding != true {
+            bumpTextMutationVersion()
+        }
     }
     
     @inline(__always)
@@ -1089,6 +1097,7 @@ open class Node: Equatable, Hashable {
                     childEl.suppressQueryIndexDirty = prevSuppress
                     if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
                         childEl.isTagQueryIndexDirty = true
+                        childEl.tagQueryIndexIsComplete = false
                         childEl.isClassQueryIndexDirty = true
                         childEl.isIdQueryIndexDirty = true
                         childEl.isAttributeQueryIndexDirty = true
@@ -1108,7 +1117,9 @@ open class Node: Equatable, Hashable {
                 selfEl.markQueryIndexesDirty()
             }
             markSourceDirty()
-            bumpTextMutationVersion()
+            if treeBuilder?.isBulkBuilding != true {
+                bumpTextMutationVersion()
+            }
             return
         }
         var insertionIndex = index
@@ -1124,7 +1135,9 @@ open class Node: Equatable, Hashable {
             input.markSourceDirty()
         }
         markSourceDirty()
-        bumpTextMutationVersion()
+        if treeBuilder?.isBulkBuilding != true {
+            bumpTextMutationVersion()
+        }
     }
 
     @inline(__always)

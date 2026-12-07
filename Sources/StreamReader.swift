@@ -14,6 +14,8 @@ class StreamReader {
     var fileHandle: FileHandle!
     let delimData: Data
     var buffer: Data
+    var readOffset: Int
+    var searchOffset: Int
     var atEof: Bool
 
     init?(path: String, delimiter: String = "\n", encoding: String.Encoding = .utf8,
@@ -28,6 +30,8 @@ class StreamReader {
         self.fileHandle = fileHandle
         self.delimData = delimData
         self.buffer = Data(capacity: chunkSize)
+        self.readOffset = 0
+        self.searchOffset = 0
         self.atEof = false
     }
 
@@ -41,23 +45,39 @@ class StreamReader {
 
         // Read data chunks from file until a line delimiter is found:
         while !atEof {
-            if let range = buffer.range(of: delimData) {
+            let searchStart = Swift.max(readOffset, searchOffset)
+            if searchStart < buffer.count,
+               let range = buffer.range(of: delimData, options: [], in: searchStart..<buffer.count) {
                 // Convert complete line (excluding the delimiter) to a string:
-                let line = String(data: buffer.subdata(in: 0..<range.lowerBound), encoding: encoding)
-                // Remove line (and the delimiter) from the buffer:
-                buffer.removeSubrange(0..<range.upperBound)
+                let line = String(data: buffer.subdata(in: readOffset..<range.lowerBound), encoding: encoding)
+                readOffset = range.upperBound
+                searchOffset = readOffset
+                // Compact only when at least half of the buffer has been consumed (amortized O(1)).
+                if readOffset == buffer.count {
+                    buffer.removeAll(keepingCapacity: true)
+                    readOffset = 0
+                    searchOffset = 0
+                } else if readOffset >= chunkSize && readOffset * 2 >= buffer.count {
+                    buffer.removeSubrange(0..<readOffset)
+                    readOffset = 0
+                    searchOffset = 0
+                }
                 return line
             }
+            let prevEnd = buffer.count
             let tmpData = fileHandle.readData(ofLength: chunkSize)
             if tmpData.count > 0 {
                 buffer.append(tmpData)
+                searchOffset = Swift.max(readOffset, prevEnd - Swift.max(0, delimData.count - 1))
             } else {
                 // EOF or read error.
                 atEof = true
-                if buffer.count > 0 {
+                if readOffset < buffer.count {
                     // Buffer contains last line in file (not terminated by delimiter).
-                    let line = String(data: buffer as Data, encoding: encoding)
-                    buffer.count = 0
+                    let line = String(data: buffer.subdata(in: readOffset..<buffer.count), encoding: encoding)
+                    buffer.removeAll(keepingCapacity: false)
+                    readOffset = 0
+                    searchOffset = 0
                     return line
                 }
             }
@@ -68,7 +88,9 @@ class StreamReader {
     /// Start reading from the beginning of file.
     func rewind() {
         fileHandle.seek(toFileOffset: 0)
-        buffer.count = 0
+        buffer.removeAll(keepingCapacity: true)
+        readOffset = 0
+        searchOffset = 0
         atEof = false
     }
 

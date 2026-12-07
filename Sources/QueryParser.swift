@@ -357,8 +357,13 @@ public class QueryParser {
             let query = TokenQueue.trimCssQuery(branch)
             try Validate.notEmpty(string: query, msg: ":has selector-list branch must not be empty")
             let leadingByte = query.utf8.first
-            let followsSiblings = leadingByte == 0x2B || leadingByte == 0x7E // + or ~
-            return StructuralEvaluator.Has(try QueryParser.parse(query), followingSiblings: followsSiblings)
+            let followsImmediateSibling = leadingByte == 0x2B // +
+            let followsSiblings = followsImmediateSibling || leadingByte == 0x7E // + or ~
+            return StructuralEvaluator.Has(
+                try QueryParser.parse(query),
+                followingSiblings: followsSiblings,
+                immediateSiblingOnly: followsImmediateSibling
+            )
         }
         // A bare Or would be taken for a selector group (`a, b`) by a following combinator.
         evals.append(branches.count == 1 ? branches[0] : CombiningEvaluator.And(CombiningEvaluator.Or(branches)))

@@ -650,12 +650,7 @@ open class Elements: NSCopying {
 	*/
 	open func iS(_ query: String)throws->Bool {
 		let eval: Evaluator = try QueryParser.parse(query)
-		for  e: Element in this {
-			if (try e.iS(eval)) {
-				return true
-			}
-		}
-		return false
+		return try iS(eval)
 	}
 	
 	/**
@@ -665,12 +660,73 @@ open class Elements: NSCopying {
 	 - returns: true if at least one element in the list matches the query.
 	*/
 	open func iS(_ eval: Evaluator)throws->Bool {
-		for  e: Element in this {
-			if (try e.iS(eval)) {
+		guard !this.isEmpty else { return false }
+		var rootCache: [ObjectIdentifier: Element] = [:]
+		var contextsByRoot: [ObjectIdentifier: SelectorEvalContext] = [:]
+		for e: Element in this {
+			if !SelectorEvalContext.isBuiltInElement(e) {
+				if try e.iS(eval) {
+					return true
+				}
+				continue
+			}
+			let root = Self.cachedRootElement(for: e, cache: &rootCache)
+			let rootId = ObjectIdentifier(root)
+			let context: SelectorEvalContext
+			if let existing = contextsByRoot[rootId] {
+				context = existing
+			} else {
+				let created = SelectorEvalContext(queryRoot: root)
+				contextsByRoot[rootId] = created
+				context = created
+			}
+			if try eval.matches(root, e, context) {
 				return true
 			}
 		}
 		return false
+	}
+
+	private static func cachedRootElement(for element: Element, cache: inout [ObjectIdentifier: Element]) -> Element {
+		let startId = ObjectIdentifier(element)
+		if let cached = cache[startId] {
+			return cached
+		}
+		if element is Document {
+			cache[startId] = element
+			return element
+		}
+		var path: [ObjectIdentifier] = [startId]
+		var current: Element = element
+		var foundRoot: Element?
+		while let parentNode = current.parentNode {
+			guard let parent = parentNode as? Element,
+			      SelectorEvalContext.isBuiltInElement(parent) else {
+				if let doc = element.ownerDocument() {
+					return doc
+				}
+				var top = current
+				while let p = top.parent() { top = p }
+				return top
+			}
+			let pid = ObjectIdentifier(parent)
+			if let cached = cache[pid] {
+				foundRoot = cached
+				break
+			}
+			if parent is Document {
+				foundRoot = parent
+				path.append(pid)
+				break
+			}
+			path.append(pid)
+			current = parent
+		}
+		let resolved = foundRoot ?? current
+		for id in path {
+			cache[id] = resolved
+		}
+		return resolved
 	}
 	
 	/**

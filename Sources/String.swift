@@ -349,21 +349,63 @@ extension String {
     }
     
     func indexOf(_ substring: String, _ offset: Int) -> Int {
-        // Offsets and candidate windows remain Character-based. Advance the
-        // two bounds instead of rescanning from startIndex for every window.
         guard offset >= 0,
-              var lower = index(startIndex, offsetBy: offset, limitedBy: endIndex),
-              var upper = index(lower, offsetBy: substring.count, limitedBy: endIndex) else {
+              let start = index(startIndex, offsetBy: offset, limitedBy: endIndex) else {
             return -1
         }
-        var position = offset
-        while true {
-            if self[lower..<upper] == substring { return position }
-            guard upper < endIndex else { return -1 }
-            formIndex(after: &lower)
-            formIndex(after: &upper)
-            position += 1
+        if substring.isEmpty {
+            return offset
         }
+        let needleChars = Array(substring)
+        let needleCount = needleChars.count
+        if needleCount <= 8 {
+            guard var upper = index(start, offsetBy: needleCount, limitedBy: endIndex) else {
+                return -1
+            }
+            var lower = start
+            var position = offset
+            while true {
+                if self[lower..<upper] == substring { return position }
+                guard upper < endIndex else { return -1 }
+                formIndex(after: &lower)
+                formIndex(after: &upper)
+                position += 1
+            }
+        }
+        // Linear-time KMP over Character preserves Swift Character equality
+        // (canonical equivalence and grapheme boundaries) without O(H * M) blowup.
+        var lps = [Int](repeating: 0, count: needleCount)
+        var len = 0
+        var i = 1
+        while i < needleCount {
+            if needleChars[i] == needleChars[len] {
+                len &+= 1
+                lps[i] = len
+                i &+= 1
+            } else if len != 0 {
+                len = lps[len - 1]
+            } else {
+                i &+= 1
+            }
+        }
+        var hIndex = start
+        var hPos = offset
+        var n = 0
+        while hIndex < endIndex {
+            let ch = self[hIndex]
+            while n > 0 && ch != needleChars[n] {
+                n = lps[n - 1]
+            }
+            if ch == needleChars[n] {
+                n &+= 1
+                if n == needleCount {
+                    return hPos - needleCount + 1
+                }
+            }
+            formIndex(after: &hIndex)
+            hPos &+= 1
+        }
+        return -1
     }
 
     @inline(__always)
