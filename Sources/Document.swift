@@ -43,6 +43,21 @@ open class Document: Element {
     @usableFromInline
     internal var dirtySourceRoots: [ObjectIdentifier: Weak<Node>] = [:]
     private var dirtySourceRootsCleanupThreshold: Int = 64
+    private let shellCacheLock = Mutex()
+    private weak var cachedHeadElement: Element? = nil
+    private var isHeadCacheValid: Bool = false
+    private weak var cachedBodyElement: Element? = nil
+    private var isBodyCacheValid: Bool = false
+
+    @inline(__always)
+    internal func invalidateShellElementCache() {
+        shellCacheLock.lock()
+        isHeadCacheValid = false
+        cachedHeadElement = nil
+        isBodyCacheValid = false
+        cachedBodyElement = nil
+        shellCacheLock.unlock()
+    }
 
 
 
@@ -108,6 +123,21 @@ open class Document: Element {
      - returns: `head`
      */
     public func head() -> Element? {
+        if treeBuilder?.isBulkBuilding != true {
+            shellCacheLock.lock()
+            if isHeadCacheValid {
+                let cached = cachedHeadElement
+                shellCacheLock.unlock()
+                return cached
+            }
+            shellCacheLock.unlock()
+            let found = findFirstElementByTagName(UTF8Arrays.head, self)
+            shellCacheLock.lock()
+            cachedHeadElement = found
+            isHeadCacheValid = true
+            shellCacheLock.unlock()
+            return found
+        }
         return findFirstElementByTagName(UTF8Arrays.head, self)
     }
 
@@ -116,6 +146,21 @@ open class Document: Element {
      - returns: `body`
      */
     public func body() -> Element? {
+        if treeBuilder?.isBulkBuilding != true {
+            shellCacheLock.lock()
+            if isBodyCacheValid {
+                let cached = cachedBodyElement
+                shellCacheLock.unlock()
+                return cached
+            }
+            shellCacheLock.unlock()
+            let found = findFirstElementByTagName(UTF8Arrays.body, self)
+            shellCacheLock.lock()
+            cachedBodyElement = found
+            isBodyCacheValid = true
+            shellCacheLock.unlock()
+            return found
+        }
         return findFirstElementByTagName(UTF8Arrays.body, self)
     }
 
@@ -192,21 +237,26 @@ open class Document: Element {
 
     // does not recurse.
     private func normaliseTextNodes(_ element: Element) throws {
-        var toMove: Array<Node> =  Array<Node>()
+        var toMove: [Node] = []
         for node: Node in element.childNodes {
-            if let tn = (node as? TextNode) {
-                if (!tn.isBlank()) {
+            if let tn = (node as? TextNode), !tn.isBlank() {
                 toMove.append(tn)
-                }
             }
         }
-
-        for i in (0..<toMove.count).reversed() {
-            let node: Node = toMove[i]
-            try element.removeChild(node)
-            try body()?.prependChild(TextNode(UTF8Arrays.whitespace, []))
-            try body()?.prependChild(node)
+        guard !toMove.isEmpty else { return }
+        guard let bodyEl = body() else {
+            for node in toMove.reversed() {
+                try element.removeChild(node)
+            }
+            return
         }
+        var prependBatch: [Node] = []
+        prependBatch.reserveCapacity(toMove.count * 2)
+        for node in toMove {
+            prependBatch.append(node)
+            prependBatch.append(TextNode(UTF8Arrays.whitespace, []))
+        }
+        try bodyEl.addChildren(0, prependBatch)
     }
 
     // merge multiple <head> or <body> contents into one, delete the remainder, and ensure they are owned by <html>
@@ -223,8 +273,8 @@ open class Document: Element {
                 try dupe.remove()
             }
 
-            for dupe: Node in toMove {
-                try master?.appendChild(dupe)
+            if let master, !toMove.isEmpty {
+                try master.addChildren(toMove)
             }
         }
         // ensure parented by <html>
@@ -907,6 +957,7 @@ public class OutputSettings: NSCopying {
     private var _prettyPrint: Bool = true
     private var _outline: Bool = false
     private var _indentAmount: UInt  = 1
+    private var _maxPaddingWidth: Int = 30
     private var _syntax = Syntax.html
 
     public init() {}
@@ -1070,6 +1121,27 @@ public class OutputSettings: NSCopying {
         return self
     }
 
+    /**
+     Get the current max padding width, used when pretty printing.
+     - returns: the current max padding width; `-1` means unlimited.
+     */
+    @inline(__always)
+    public func maxPaddingWidth() -> Int {
+        return _maxPaddingWidth
+    }
+
+    /**
+     Set the max padding width for pretty printing to prevent quadratic space amplification on deeply nested trees.
+     - parameter maxPaddingWidth: maximum number of indent spaces per line (default `30`, `-1` for unlimited).
+     - returns: this, for chaining
+     */
+    @discardableResult
+    @inline(__always)
+    public func maxPaddingWidth(maxPaddingWidth: Int) -> OutputSettings {
+        _maxPaddingWidth = maxPaddingWidth < 0 ? -1 : maxPaddingWidth
+        return self
+    }
+
     @inline(__always)
     public func copy(with zone: NSZone? = nil) -> Any {
         let clone: OutputSettings = OutputSettings()
@@ -1078,6 +1150,7 @@ public class OutputSettings: NSCopying {
         clone._prettyPrint = _prettyPrint
         clone._outline = _outline
         clone._indentAmount = _indentAmount
+        clone._maxPaddingWidth = _maxPaddingWidth
         clone._syntax = _syntax
         // indentAmount, prettyPrint are primitives so object.clone() will handle
         return clone

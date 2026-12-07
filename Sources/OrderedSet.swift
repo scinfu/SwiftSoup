@@ -107,10 +107,27 @@ public class OrderedSet<T: Hashable> {
 	- parameter    objects:    The objects to be removed.
 	*/
 	public func remove<S: Sequence>(_ objects: S) where S.Iterator.Element == T {
-		var gen = objects.makeIterator()
-		while let object: T = gen.next() {
-			remove(object)
+		var minRemovedIndex = sequencedContents.count
+		for object in objects {
+			if let index = contents.removeValue(forKey: object) {
+				if index < minRemovedIndex {
+					minRemovedIndex = index
+				}
+			}
 		}
+		guard minRemovedIndex < sequencedContents.count else { return }
+		var writeIndex = minRemovedIndex
+		for readIndex in minRemovedIndex..<sequencedContents.count {
+			let item = sequencedContents[readIndex]
+			if contents[item] != nil {
+				if writeIndex != readIndex {
+					sequencedContents[writeIndex] = item
+				}
+				contents[item] = writeIndex
+				writeIndex += 1
+			}
+		}
+		sequencedContents.removeSubrange(writeIndex..<sequencedContents.count)
 	}
 
 	/**
@@ -156,6 +173,15 @@ public class OrderedSet<T: Hashable> {
 	}
 
 	/**
+	Tests if the ordered set contains the given object in O(1) average time.
+	- parameter    object: The object to look for.
+	- returns:             true if the object is contained in the ordered set, otherwise false.
+	*/
+	public func contains(_ object: T) -> Bool {
+		return contents[object] != nil
+	}
+
+	/**
 	Tests if the ordered set contains any objects within a sequence.
 	- parameter    other:  The sequence to look for the intersection in.
 	- returns:             Returns true if the sequence and set contain any equal objects, otherwise false.
@@ -182,9 +208,10 @@ public class OrderedSet<T: Hashable> {
 	public func isSubset<S: Sequence>(of sequence: S) -> Bool where S.Iterator.Element == T {
 		guard !contents.isEmpty else { return true }
 		// Collections are restartable and may answer contains without scanning
-		// (notably Set and Range). A singleton needs only one membership query,
-		// even for a single-pass Sequence, and needs no temporary membership set.
-		if contents.count == 1 || sequence is any Collection {
+		// (notably Set, Range, and custom collections). Contiguous standard arrays
+		// use O(M) linear contains(), so route them through the O(N + M) set pass.
+		let isLinearArray = sequence is [T] || sequence is ArraySlice<T> || sequence is ContiguousArray<T>
+		if contents.count == 1 || (!isLinearArray && sequence is any Collection) {
 			for object in contents.keys {
 				if !sequence.contains(object) { return false }
 			}
@@ -305,20 +332,18 @@ public class OrderedSet<T: Hashable> {
 			fatalError("Attempting to insert an object at an index that does not exist")
 		}
 
-		var addedObjectCount = 0
-
+		var toInsert: [T] = []
 		for object in objects {
 			if contents[object] == nil {
-				let seqIdx = index + addedObjectCount
-				sequencedContents.insert(object, at: seqIdx)
+				let seqIdx = index + toInsert.count
 				contents[object] = seqIdx
-				addedObjectCount += 1
+				toInsert.append(object)
 			}
 		}
+		guard !toInsert.isEmpty else { return }
 
-		// Now we'll remove duplicates and update the shifted objects position in the contents
-		// dictionary.
-		for i in index + addedObjectCount..<count {
+		sequencedContents.insert(contentsOf: toInsert, at: index)
+		for i in (index + toInsert.count)..<sequencedContents.count {
 			contents[sequencedContents[i]] = i
 		}
 	}

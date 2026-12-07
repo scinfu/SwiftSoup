@@ -775,13 +775,9 @@ open class Node: Equatable, Hashable {
         wrapChildren = wrapChildren.filter { $0 != wrap}
         try deepest.addChildren(self)
         
-        // remainder (unbalanced wrap, like <div></div><p></p> -- The <p> is remainder
+        // remainder (unbalanced wrap, like <div></div><p></p> -- The <p> is remainder)
         if !wrapChildren.isEmpty {
-            for i in  0..<wrapChildren.count {
-                let remainder: Node = wrapChildren[i]
-                try remainder.parentNode?.removeChild(remainder)
-                try wrap.appendChild(remainder)
-            }
+            try wrap.addChildren(wrapChildren)
         }
         return self
     }
@@ -819,7 +815,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     private func getDeepChild(el: Element) -> Element {
         var current = el
-        while let first = current.children().first() {
+        while let first = current.childNodes.first(where: { $0 is Element }) as? Element {
             current = first
         }
         return current
@@ -890,10 +886,178 @@ open class Node: Equatable, Hashable {
     }
     
     @inline(__always)
+    private static func isBuiltInMutationContainer(_ node: Node) -> Bool {
+        let concreteType = type(of: node)
+        return concreteType == Element.self || concreteType == FormElement.self || concreteType == Document.self
+    }
+
+    @inline(__always)
+    internal static func isBuiltInMutationNode(_ node: Node) -> Bool {
+        let concreteType = type(of: node)
+        return concreteType == Element.self
+            || concreteType == FormElement.self
+            || concreteType == Document.self
+            || concreteType == TextNode.self
+            || concreteType == Comment.self
+            || concreteType == DataNode.self
+            || concreteType == DocumentType.self
+            || concreteType == XmlDeclaration.self
+    }
+
+    /// Attempts to batch-detach `children` from their current built-in parents in O(N + M).
+    /// Returns false without mutating if any custom subclass, cached selector snapshot,
+    /// duplicate entry, or inconsistent sibling index requires the sequential path.
+    private func canBatchReparent(_ children: [Node]) -> Bool {
+        guard children.count > 1,
+              Self.isBuiltInMutationContainer(self),
+              (self as? Element)?.selectorResultCache == nil else {
+            return false
+        }
+        var checkedAncestors = Set<ObjectIdentifier>()
+        func hasOnlyBuiltInAncestors(startingAt node: Node) -> Bool {
+            var current: Node? = node
+            while let ancestor = current {
+                guard checkedAncestors.insert(ObjectIdentifier(ancestor)).inserted else { break }
+                guard Self.isBuiltInMutationContainer(ancestor),
+                      (ancestor as? Element)?.selectorResultCache == nil else {
+                    return false
+                }
+                current = ancestor.parentNode
+            }
+            return true
+        }
+        guard hasOnlyBuiltInAncestors(startingAt: self) else {
+            return false
+        }
+        var seen = Set<ObjectIdentifier>()
+        seen.reserveCapacity(children.count)
+        for child in children {
+            guard seen.insert(ObjectIdentifier(child)).inserted else { return false }
+            guard Self.isBuiltInMutationNode(child) else { return false }
+            if let element = child as? Element, element.selectorResultCache != nil {
+                return false
+            }
+            if let oldParent = child.parentNode {
+                guard hasOnlyBuiltInAncestors(startingAt: oldParent),
+                      oldParent.childNodes.indices.contains(child.siblingIndex),
+                      oldParent.childNodes[child.siblingIndex] === child else {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /// Detaches all nodes in `children` that currently have a parent, compacting each
+    /// affected parent at most once.
+    private func batchDetachFromCurrentParents(_ children: [Node]) {
+        var parentsOrder: [Node] = []
+        var groupedByParent: [ObjectIdentifier: [Node]] = [:]
+        for child in children {
+            guard let oldParent = child.parentNode else { continue }
+            let pid = ObjectIdentifier(oldParent)
+            if groupedByParent[pid] == nil {
+                parentsOrder.append(oldParent)
+                groupedByParent[pid] = [child]
+            } else {
+                groupedByParent[pid]!.append(child)
+            }
+        }
+        for oldParent in parentsOrder {
+            guard let group = groupedByParent[ObjectIdentifier(oldParent)] else { continue }
+            var removedIds = Set<ObjectIdentifier>()
+            removedIds.reserveCapacity(group.count)
+            var minIndex = oldParent.childNodes.count
+            var hadElement = false
+            for child in group where child.parentNode === oldParent {
+                removedIds.insert(ObjectIdentifier(child))
+                if child.siblingIndex < minIndex {
+                    minIndex = child.siblingIndex
+                }
+                if let childEl = child as? Element {
+                    hadElement = true
+                    let prevSuppress = childEl.suppressQueryIndexDirty
+                    childEl.suppressQueryIndexDirty = true
+                    childEl.parentNode = nil
+                    childEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.isTagQueryIndexDirty = true
+                        childEl.tagQueryIndexIsComplete = false
+                        childEl.isClassQueryIndexDirty = true
+                        childEl.isIdQueryIndexDirty = true
+                        childEl.isAttributeQueryIndexDirty = true
+                        childEl.isAttributeValueQueryIndexDirty = true
+                        childEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    child.parentNode = nil
+                }
+            }
+            guard !removedIds.isEmpty else { continue }
+            var writeIdx = minIndex
+            for readIdx in minIndex..<oldParent.childNodes.count {
+                let candidate = oldParent.childNodes[readIdx]
+                if !removedIds.contains(ObjectIdentifier(candidate)) {
+                    if writeIdx != readIdx {
+                        oldParent.childNodes[writeIdx] = candidate
+                    }
+                    writeIdx += 1
+                }
+            }
+            oldParent.childNodes.removeSubrange(writeIdx..<oldParent.childNodes.count)
+            oldParent.reindexChildren(minIndex)
+            oldParent.markSourceDirty()
+            if hadElement, let oldEl = oldParent as? Element {
+                oldEl.markQueryIndexesDirty()
+            }
+            if oldParent.treeBuilder?.isBulkBuilding != true {
+                oldParent.textMutationRoot().textMutationVersion &+= removedIds.count
+            }
+        }
+    }
+
+    @inline(__always)
     public func addChildren(_ children: [Node]) throws {
         guard !children.isEmpty else { return }
         // Validate the whole batch before detaching any input from its current tree.
-        for child in children { try validateChildInsertion(child) }
+        try validateChildInsertionBatch(children)
+        if canBatchReparent(children) {
+            batchDetachFromCurrentParents(children)
+            let startIndex = childNodes.count
+            childNodes.append(contentsOf: children)
+            var addedElement = false
+            for (offset, child) in children.enumerated() {
+                if let childEl = child as? Element {
+                    addedElement = true
+                    let prevSuppress = childEl.suppressQueryIndexDirty
+                    childEl.suppressQueryIndexDirty = true
+                    childEl.parentNode = self
+                    childEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.isTagQueryIndexDirty = true
+                        childEl.tagQueryIndexIsComplete = false
+                        childEl.isClassQueryIndexDirty = true
+                        childEl.isIdQueryIndexDirty = true
+                        childEl.isAttributeQueryIndexDirty = true
+                        childEl.isAttributeValueQueryIndexDirty = true
+                        childEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    child.parentNode = self
+                }
+                child.treeBuilder = self.treeBuilder
+                child.setSiblingIndex(startIndex + offset)
+                child.markSourceDirty()
+            }
+            if addedElement, let selfEl = self as? Element {
+                selfEl.markQueryIndexesDirty()
+            }
+            markSourceDirty()
+            if treeBuilder?.isBulkBuilding != true {
+                bumpTextMutationVersion()
+            }
+            return
+        }
         for child in children {
             try reparentChild(child)
             childNodes.append(child)
@@ -915,7 +1079,49 @@ open class Node: Equatable, Hashable {
     public func addChildren(_ index: Int, _ children: [Node]) throws {
         try Validate.isTrue(val: index >= 0 && index <= childNodes.count, msg: "Insert position out of bounds.")
         guard !children.isEmpty else { return }
-        for input in children { try validateChildInsertion(input) }
+        try validateChildInsertionBatch(children)
+        if canBatchReparent(children) {
+            var adjustedIndex = index
+            for input in children where input.parentNode === self && input.siblingIndex < index {
+                adjustedIndex -= 1
+            }
+            batchDetachFromCurrentParents(children)
+            childNodes.insert(contentsOf: children, at: adjustedIndex)
+            var addedElement = false
+            for input in children {
+                if let childEl = input as? Element {
+                    addedElement = true
+                    let prevSuppress = childEl.suppressQueryIndexDirty
+                    childEl.suppressQueryIndexDirty = true
+                    childEl.parentNode = self
+                    childEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.isTagQueryIndexDirty = true
+                        childEl.tagQueryIndexIsComplete = false
+                        childEl.isClassQueryIndexDirty = true
+                        childEl.isIdQueryIndexDirty = true
+                        childEl.isAttributeQueryIndexDirty = true
+                        childEl.isAttributeValueQueryIndexDirty = true
+                        childEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    input.parentNode = self
+                }
+                input.treeBuilder = self.treeBuilder
+            }
+            reindexChildren(adjustedIndex)
+            for input in children {
+                input.markSourceDirty()
+            }
+            if addedElement, let selfEl = self as? Element {
+                selfEl.markQueryIndexesDirty()
+            }
+            markSourceDirty()
+            if treeBuilder?.isBulkBuilding != true {
+                bumpTextMutationVersion()
+            }
+            return
+        }
         var insertionIndex = index
         for input in children.reversed() {
             // The insertion gap belongs to the original list. Removing an earlier
@@ -949,6 +1155,46 @@ open class Node: Equatable, Hashable {
         try Validate.isTrue(val: child !== self &&
             (!child.hasChildNodes() || !child.isAncestor(of: self)),
             msg: "A node cannot contain itself or one of its ancestors.")
+    }
+
+    /// Validates a batch of children in O(N + D) instead of walking `self`'s ancestors
+    /// once per non-leaf child (O(N * D)).
+    @inline(__always)
+    private func validateChildInsertionBatch(_ children: [Node]) throws {
+        if children.count <= 1 {
+            for child in children { try validateChildInsertion(child) }
+            return
+        }
+        var nonLeafIds: Set<ObjectIdentifier>? = nil
+        var firstNonLeaf: Node? = nil
+        for child in children {
+            try Validate.isTrue(val: child !== self,
+                msg: "A node cannot contain itself or one of its ancestors.")
+            if child.hasChildNodes() {
+                if let first = firstNonLeaf {
+                    if nonLeafIds == nil {
+                        nonLeafIds = Set<ObjectIdentifier>()
+                        nonLeafIds?.reserveCapacity(children.count)
+                        nonLeafIds?.insert(ObjectIdentifier(first))
+                    }
+                    nonLeafIds?.insert(ObjectIdentifier(child))
+                } else {
+                    firstNonLeaf = child
+                }
+            }
+        }
+        if let nonLeafIds {
+            var current = parentNode
+            while let ancestor = current {
+                if nonLeafIds.contains(ObjectIdentifier(ancestor)) {
+                    try Validate.fail(msg: "A node cannot contain itself or one of its ancestors.")
+                }
+                current = ancestor.parentNode
+            }
+        } else if let firstNonLeaf {
+            try Validate.isTrue(val: !firstNonLeaf.isAncestor(of: self),
+                msg: "A node cannot contain itself or one of its ancestors.")
+        }
     }
 
     /// Detaches a sibling group after Elements.remove() has ruled out callbacks
@@ -1003,6 +1249,199 @@ open class Node: Equatable, Hashable {
         // after a subtree becomes its own root, with only one ancestor walk.
         let root = textMutationRoot()
         root.textMutationVersion &+= removedCount
+    }
+
+    /// Unwraps a monotonic sibling group in one O(parentChildren + promotedChildren) pass.
+    internal func unwrapChildren(_ nodes: ArraySlice<Element>) throws {
+        var targetIds = Set<ObjectIdentifier>()
+        var firstIndex = childNodes.count
+        var previousIndex: Int?
+        var ascending = true
+        var descending = true
+        var totalPromoted = 0
+        for node in nodes where node.parentNode === self {
+            guard targetIds.insert(ObjectIdentifier(node)).inserted else {
+                // Duplicate entries must preserve sequential unwrap() error semantics.
+                for element in nodes { try element.unwrap() }
+                return
+            }
+            for child in node.childNodes {
+                guard Self.isBuiltInMutationNode(child) else {
+                    for element in nodes { try element.unwrap() }
+                    return
+                }
+                if let childEl = child as? Element, childEl.selectorResultCache != nil {
+                    for element in nodes { try element.unwrap() }
+                    return
+                }
+            }
+            if let previousIndex {
+                ascending = ascending && previousIndex < node.siblingIndex
+                descending = descending && previousIndex > node.siblingIndex
+            }
+            previousIndex = node.siblingIndex
+            firstIndex = min(firstIndex, node.siblingIndex)
+            totalPromoted += node.childNodes.count
+        }
+        guard !targetIds.isEmpty else { return }
+        if !ascending && !descending {
+            for node in nodes { try node.unwrap() }
+            return
+        }
+
+        var versionBumps = 0
+        var runningDelta = 0
+        var orderedTargets: [Element] = []
+        orderedTargets.reserveCapacity(targetIds.count)
+        var seen = Set<ObjectIdentifier>()
+        for node in nodes where node.parentNode === self {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+            orderedTargets.append(node)
+        }
+        for node in orderedTargets {
+            let promotedCount = node.childNodes.count
+            if ascending {
+                node.siblingIndex = node.siblingIndex + runningDelta + promotedCount
+                runningDelta += promotedCount - 1
+            } else {
+                node.siblingIndex = node.siblingIndex + promotedCount
+            }
+            versionBumps += promotedCount == 0 ? 1 : (promotedCount + 2)
+        }
+
+        var rebuilt: [Node] = []
+        rebuilt.reserveCapacity((childNodes.count - firstIndex) - targetIds.count + totalPromoted)
+        for idx in firstIndex..<childNodes.count {
+            let current = childNodes[idx]
+            if targetIds.contains(ObjectIdentifier(current)) {
+                let promoted = current.childNodes
+                current.childNodes.removeAll(keepingCapacity: false)
+                if let currentEl = current as? Element {
+                    let prevSuppress = currentEl.suppressQueryIndexDirty
+                    currentEl.suppressQueryIndexDirty = true
+                    currentEl.parentNode = nil
+                    currentEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && currentEl.treeBuilder?.isBulkBuilding != true {
+                        currentEl.isTagQueryIndexDirty = true
+                        currentEl.isClassQueryIndexDirty = true
+                        currentEl.isIdQueryIndexDirty = true
+                        currentEl.isAttributeQueryIndexDirty = true
+                        currentEl.isAttributeValueQueryIndexDirty = true
+                        currentEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    current.parentNode = nil
+                }
+                for child in promoted {
+                    if let childEl = child as? Element {
+                        let prevSuppress = childEl.suppressQueryIndexDirty
+                        childEl.suppressQueryIndexDirty = true
+                        childEl.parentNode = self
+                        childEl.suppressQueryIndexDirty = prevSuppress
+                        if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                            childEl.isTagQueryIndexDirty = true
+                            childEl.isClassQueryIndexDirty = true
+                            childEl.isIdQueryIndexDirty = true
+                            childEl.isAttributeQueryIndexDirty = true
+                            childEl.isAttributeValueQueryIndexDirty = true
+                            childEl.invalidateSelectorResultCache()
+                        }
+                    } else {
+                        child.parentNode = self
+                    }
+                    child.treeBuilder = self.treeBuilder
+                    child.markSourceDirty()
+                    rebuilt.append(child)
+                }
+            } else {
+                rebuilt.append(current)
+            }
+        }
+        childNodes.replaceSubrange(firstIndex..<childNodes.count, with: rebuilt)
+        reindexChildren(firstIndex)
+        markSourceDirty()
+        if let element = self as? Element {
+            element.markQueryIndexesDirty()
+        }
+        textMutationRoot().textMutationVersion &+= versionBumps
+    }
+
+    /// Inserts parsed HTML before or after a sibling group in one O(parentChildren + totalInserted) pass.
+    internal func insertSiblingHtmlBatch(_ nodes: ArraySlice<Element>, html: String, before: Bool) throws {
+        var firstIndex = childNodes.count
+        var insertionsByIndex: [Int: [Node]] = [:]
+        var totalInserted = 0
+        var versionBumps = 0
+        var anyInsertedElement = false
+        let context = self as? Element
+
+        for node in nodes where node.parentNode === self {
+            let idx = node.siblingIndex
+            if idx < firstIndex { firstIndex = idx }
+            let parsed = try Parser.parseMutationFragment(html.utf8Array, context, node.getBaseUriUTF8())
+            guard !parsed.isEmpty else { continue }
+            versionBumps += 1
+            totalInserted += parsed.count
+            for child in parsed where child is Element {
+                anyInsertedElement = true
+                break
+            }
+            if before {
+                insertionsByIndex[idx, default: []].append(contentsOf: parsed)
+            } else {
+                // Sequential `.after` on the same element prepends each later batch right after the element.
+                if let existing = insertionsByIndex[idx] {
+                    insertionsByIndex[idx] = parsed + existing
+                } else {
+                    insertionsByIndex[idx] = parsed
+                }
+            }
+        }
+        guard totalInserted > 0 else { return }
+
+        var rebuilt: [Node] = []
+        rebuilt.reserveCapacity((childNodes.count - firstIndex) + totalInserted)
+        for idx in firstIndex..<childNodes.count {
+            let current = childNodes[idx]
+            if before, let batch = insertionsByIndex[idx] {
+                for child in batch {
+                    if let childEl = child as? Element {
+                        let prevSuppress = childEl.suppressQueryIndexDirty
+                        childEl.suppressQueryIndexDirty = true
+                        childEl.parentNode = self
+                        childEl.suppressQueryIndexDirty = prevSuppress
+                    } else {
+                        child.parentNode = self
+                    }
+                    child.treeBuilder = self.treeBuilder
+                    child.markSourceDirty()
+                    rebuilt.append(child)
+                }
+            }
+            rebuilt.append(current)
+            if !before, let batch = insertionsByIndex[idx] {
+                for child in batch {
+                    if let childEl = child as? Element {
+                        let prevSuppress = childEl.suppressQueryIndexDirty
+                        childEl.suppressQueryIndexDirty = true
+                        childEl.parentNode = self
+                        childEl.suppressQueryIndexDirty = prevSuppress
+                    } else {
+                        child.parentNode = self
+                    }
+                    child.treeBuilder = self.treeBuilder
+                    child.markSourceDirty()
+                    rebuilt.append(child)
+                }
+            }
+        }
+        childNodes.replaceSubrange(firstIndex..<childNodes.count, with: rebuilt)
+        reindexChildren(firstIndex)
+        markSourceDirty()
+        if anyInsertedElement, let element = self as? Element {
+            element.markQueryIndexesDirty()
+        }
+        textMutationRoot().textMutationVersion &+= versionBumps
     }
 
     @usableFromInline
@@ -1165,14 +1604,19 @@ open class Node: Equatable, Hashable {
     }
 
     @inline(__always)
-    private func rawSourceSlice(_ out: OutputSettings, allowRawSource: Bool) -> ArraySlice<UInt8>? {
+    private func rawSourceSlice(
+        _ out: OutputSettings,
+        allowRawSource: Bool,
+        cachedDocument: Document?,
+        useCachedDocument: Bool
+    ) -> ArraySlice<UInt8>? {
         guard allowRawSource,
               !out.prettyPrint(),
               !sourceRangeDirty,
               sourceRangeIsComplete,
               let range = sourceRange,
               range.isValid,
-              let doc = ownerDocument(),
+              let doc = useCachedDocument ? cachedDocument : ownerDocument(),
               let source = sourceBuffer ?? doc.sourceBuffer
         else {
             return nil
@@ -1201,6 +1645,9 @@ open class Node: Equatable, Hashable {
         let node: Node
         let children: [Node]
         var nextChild: Int
+        let childPreserveWhitespace: Bool
+        let childHasCustomAncestor: Bool
+        let childDocument: Document?
     }
 
     @inline(__always)
@@ -1209,20 +1656,54 @@ open class Node: Equatable, Hashable {
         // Snapshot each parent's children after its head callback, just as the
         // recursive for-in traversal did. Each frame represents one active ancestor,
         // so its stack position determines depth without storing it separately.
+        let initialDocument = ownerDocument()
+        let initialPreserveWhitespace = Element.preserveWhitespace(parentNode)
         var frames: [SerializationFrame] = []
         var current: Node? = self
+        var currentPreserveWhitespace = initialPreserveWhitespace
+        var currentHasCustomAncestor = false
+        var currentDocument = initialDocument
         while let node = current {
             let nodeDepth = depth + frames.count
-            if let raw = node.rawSourceSlice(out, allowRawSource: allowRawSource) {
+            let nodeIsBuiltIn = Self.isBuiltInMutationNode(node)
+            let useCachedContext = !currentHasCustomAncestor && nodeIsBuiltIn
+            let effectiveDocument = (node as? Document) ?? currentDocument
+            if let raw = node.rawSourceSlice(
+                out,
+                allowRawSource: allowRawSource,
+                cachedDocument: effectiveDocument,
+                useCachedDocument: useCachedContext
+            ) {
                 accum.append(raw)
             } else {
-                try node.outerHtmlHead(accum, nodeDepth, out)
+                if useCachedContext, let textNode = node as? TextNode, type(of: textNode) == TextNode.self {
+                    textNode.outerHtmlHead(accum, nodeDepth, out, preserveWhitespace: currentPreserveWhitespace)
+                } else {
+                    try node.outerHtmlHead(accum, nodeDepth, out)
+                }
                 let children = node.childNodes
                 if let first = children.first {
+                    let nextPreserve: Bool
+                    if currentPreserveWhitespace {
+                        nextPreserve = true
+                    } else if let element = node as? Element {
+                        nextPreserve = element._tag.preserveWhitespace()
+                    } else {
+                        nextPreserve = false
+                    }
+                    let nextHasCustom = currentHasCustomAncestor || !nodeIsBuiltIn
                     frames.append(SerializationFrame(
-                        node: node, children: children, nextChild: 1
+                        node: node,
+                        children: children,
+                        nextChild: 1,
+                        childPreserveWhitespace: nextPreserve,
+                        childHasCustomAncestor: nextHasCustom,
+                        childDocument: effectiveDocument
                     ))
                     current = first
+                    currentPreserveWhitespace = nextPreserve
+                    currentHasCustomAncestor = nextHasCustom
+                    currentDocument = effectiveDocument
                     continue
                 }
                 try node.outerHtmlTail(accum, nodeDepth, out)
@@ -1232,6 +1713,9 @@ open class Node: Equatable, Hashable {
             while let frame = frames.last {
                 if frame.nextChild < frame.children.count {
                     current = frame.children[frame.nextChild]
+                    currentPreserveWhitespace = frame.childPreserveWhitespace
+                    currentHasCustomAncestor = frame.childHasCustomAncestor
+                    currentDocument = frame.childDocument
                     frames[frames.count - 1].nextChild += 1
                     break
                 }
@@ -1265,7 +1749,17 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     public func indent(_ accum: StringBuilder, _ depth: Int, _ out: OutputSettings) {
         accum.appendNewline()
-        accum.appendSpaces(depth * Int(out.indentAmount()))
+        let indentAmount = Int(out.indentAmount())
+        guard depth > 0 && indentAmount > 0 else { return }
+        let maxPadding = out.maxPaddingWidth()
+        let padding: Int
+        if maxPadding >= 0 {
+            let maxDepthBeforeClamp = maxPadding / indentAmount
+            padding = depth > maxDepthBeforeClamp ? maxPadding : (depth * indentAmount)
+        } else {
+            padding = depth * indentAmount
+        }
+        accum.appendSpaces(padding)
     }
     
     /**

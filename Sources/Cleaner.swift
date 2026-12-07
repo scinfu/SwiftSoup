@@ -86,12 +86,28 @@ extension Cleaner {
             self.whitelist = whitelist
 		}
 
+		@inline(__always)
+		private func appendDirect(_ child: Node, to parent: Element?) {
+			guard let parent else { return }
+			parent.childNodes.append(child)
+			child.setSiblingIndex(parent.childNodes.count - 1)
+			if let element = child as? Element {
+				let suppressed = element.suppressQueryIndexDirty
+				element.suppressQueryIndexDirty = true
+				child.parentNode = parent
+				element.suppressQueryIndexDirty = suppressed
+			} else {
+				child.parentNode = parent
+			}
+			child.treeBuilder = parent.treeBuilder
+		}
+
 		public func head(_ source: Node, _ depth: Int) throws {
 			if let sourceEl = source as? Element {
 				if whitelist.isSafeTag(sourceEl.tagNameUTF8()) { // safe, clone and copy safe attrs
 					let meta = try createSafeElement(sourceEl)
 					let destChild = meta.el
-					try destination?.appendChild(destChild)
+					appendDirect(destChild, to: destination)
 
 					numDiscarded += meta.numAttribsDiscarded
 					destination = destChild
@@ -100,11 +116,11 @@ extension Cleaner {
 				}
 			} else if let sourceText = source as? TextNode {
                 let destText = TextNode(sourceText.getWholeTextUTF8(), source.getBaseUriUTF8())
-                try destination?.appendChild(destText)
+                appendDirect(destText, to: destination)
 			} else if let sourceData = source as? DataNode {
 				if sourceData.parent() != nil && whitelist.isSafeTag(sourceData.parent()!.nodeNameUTF8()) {
 					let destData =  DataNode(sourceData.getWholeDataUTF8(), source.getBaseUriUTF8())
-					try destination?.appendChild(destData)
+					appendDirect(destData, to: destination)
                 } else {
                     numDiscarded += 1
                 }

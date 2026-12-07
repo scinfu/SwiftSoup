@@ -277,17 +277,28 @@ open class TextNode: Node {
     }
 
     override func outerHtmlHead(_ accum: StringBuilder, _ depth: Int, _ out: OutputSettings) throws {
+        let preserve = (parentNode as? Element).map { Element.preserveWhitespace($0) } ?? false
+        outerHtmlHead(accum, depth, out, preserveWhitespace: preserve)
+    }
+
+    @inline(__always)
+    internal func outerHtmlHead(
+        _ accum: StringBuilder,
+        _ depth: Int,
+        _ out: OutputSettings,
+        preserveWhitespace: Bool
+    ) {
         if out.syntax() == .html,
            let element = parentNode as? Element,
            element.serializesAsRawText() {
             accum.append(wholeTextSlice())
             return
         }
-		if (out.prettyPrint() &&
-			((siblingIndex == 0 && (parentNode as? Element) != nil &&  (parentNode as! Element).tag().formatAsBlock() && !isBlank()) ||
+        if (out.prettyPrint() &&
+            ((siblingIndex == 0 && (parentNode as? Element) != nil &&  (parentNode as! Element).tag().formatAsBlock() && !isBlank()) ||
                 (out.outline() && hasSiblingNodes() && !isBlank()) )) {
             indent(accum, depth, out)
-		}
+        }
 
         if !out.prettyPrint() {
             let slice = wholeTextSlice()
@@ -318,14 +329,7 @@ open class TextNode: Node {
             Entities.escape(accum, slice, out, false, false, false)
             return
         }
-        let normaliseWhite: Bool
-        if let par = parentNode as? Element,
-           !Element.preserveWhitespace(par) {
-            normaliseWhite = true
-        } else {
-            normaliseWhite = false
-        }
-
+        let normaliseWhite = (parentNode is Element) && !preserveWhitespace
         Entities.escape(accum, wholeTextSlice(), out, false, normaliseWhite, false)
     }
 

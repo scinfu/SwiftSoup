@@ -305,7 +305,7 @@ open class Element: Node {
     private static let emptyString = "".utf8Array
     @usableFromInline
     internal static let idString = "id".utf8Array
-    private static let rootString = "#root".utf8Array
+    internal static let rootString = "#root".utf8Array
     /// Build per-key attribute value indexes on-demand to accelerate repeated attribute selectors.
     @usableFromInline
     internal static let dynamicAttributeValueIndexMaxKeys: Int = 8
@@ -1209,13 +1209,51 @@ open class Element: Node {
             }
 
             selector = " > " + selector
-            if try parent.select(selector).count > 1 {
+            if try hasDuplicateDirectChildMatch(parent: parent, current: current, tagName: tagName, classes: cl, fallbackSelector: selector) {
                 selector.append(":nth-child(\(try current.elementSiblingIndex() + 1))")
             }
             segments.append(selector)
             current = parent
         }
         return segments.reversed().joined()
+    }
+
+    private func hasDuplicateDirectChildMatch(
+        parent: Element,
+        current: Element,
+        tagName: String,
+        classes: OrderedSet<String>,
+        fallbackSelector: String
+    ) throws -> Bool {
+        let parentType = type(of: parent)
+        guard parentType == Element.self || parentType == FormElement.self || parentType == Document.self else {
+            return try parent.select(fallbackSelector).count > 1
+        }
+        guard !tagName.utf8.contains(0) else {
+            return try parent.select(fallbackSelector).count > 1
+        }
+        for cls in classes where cls.isEmpty || cls.utf8.contains(0) {
+            return try parent.select(fallbackSelector).count > 1
+        }
+        let targetTagNormal = current.tagNameNormalUTF8()
+        for child in parent.childNodes {
+            guard let sibling = child as? Element, sibling !== current else { continue }
+            guard sibling.tagNameNormalUTF8() == targetTagNormal else { continue }
+            if classes.isEmpty {
+                return true
+            }
+            var allMatched = true
+            for cls in classes {
+                if !sibling.hasClass(cls) {
+                    allMatched = false
+                    break
+                }
+            }
+            if allMatched {
+                return true
+            }
+        }
+        return false
     }
 
     private static func cssEscapeIdentifier(_ identifier: String) -> String {
@@ -2266,9 +2304,20 @@ open class Element: Node {
     }
     
     private func ownText(_ accum: StringBuilder) {
+        let preserve = Element.preserveWhitespace(self)
         for child: Node in childNodes {
             if let textNode = (child as? TextNode) {
-                Element.appendNormalisedText(accum, textNode)
+                let text = textNode.wholeTextSlice()
+                let shouldPreserve = textNode.parentNode === self ? preserve : Element.preserveWhitespace(textNode.parentNode)
+                if shouldPreserve {
+                    accum.append(text)
+                } else {
+                    StringUtil.appendNormalisedWhitespace(
+                        accum,
+                        string: text,
+                        stripLeading: accum.isEmpty || TextNode.lastCharIsWhitespace(accum)
+                    )
+                }
             } else if let child =  (child as? Element) {
                 Element.appendWhitespaceIfBr(child, accum)
             }
@@ -2836,8 +2885,8 @@ open class Element: Node {
     public func html() throws -> String {
         let accum = StringBuilder.acquire(estimatedOuterHtmlCapacity())
         defer { StringBuilder.release(accum) }
-        try html2(accum)
         let out = getOutputSettings()
+        try html2(accum, out)
         if out.prettyPrint() {
             return String(decoding: accum.buffer.trim(), as: UTF8.self)
         }
@@ -2853,8 +2902,9 @@ open class Element: Node {
     public func htmlUTF8() throws -> [UInt8] {
         let accum = StringBuilder.acquire(estimatedOuterHtmlCapacity())
         defer { StringBuilder.release(accum) }
-        try html2(accum)
-        return Array(getOutputSettings().prettyPrint() ? accum.buffer.trim() : accum.buffer)
+        let out = getOutputSettings()
+        try html2(accum, out)
+        return Array(out.prettyPrint() ? accum.buffer.trim() : accum.buffer)
     }
 
     // MARK: - Advanced serialization performance tuning
@@ -2876,16 +2926,17 @@ open class Element: Node {
     }
     
     @inline(__always)
-    private func html2(_ accum: StringBuilder) throws {
+    private func html2(_ accum: StringBuilder, _ out: OutputSettings) throws {
         for node in childNodes {
-            try node.outerHtml(accum)
+            try node.outerHtmlFast(accum, 0, out, allowRawSource: true)
         }
     }
     
     @inline(__always)
     open override func html(_ appendable: StringBuilder) throws -> StringBuilder {
+        let out = getOutputSettings()
         for node in childNodes {
-            try node.outerHtml(appendable)
+            try node.outerHtmlFast(appendable, 0, out, allowRawSource: true)
         }
         return appendable
     }
@@ -2990,6 +3041,9 @@ internal extension Element {
                 el.isAttributeQueryIndexDirty = true
                 el.isAttributeValueQueryIndexDirty = true
                 el.invalidateSelectorResultCache()
+                if let document = el as? Document {
+                    document.invalidateShellElementCache()
+                }
             }
             current = node.parentNode
         }
@@ -3005,6 +3059,9 @@ internal extension Element {
                 el.isTagQueryIndexDirty = true
                 el.tagQueryIndexIsComplete = false
                 el.invalidateSelectorResultCache()
+                if let document = el as? Document {
+                    document.invalidateShellElementCache()
+                }
             }
             current = node.parentNode
         }

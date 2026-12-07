@@ -739,7 +739,22 @@ import Foundation
         AttributeKey.valueOf(attr.getKey()) == AttributeKey.valueOf("style")
     }
 
-    private func configuredCSSProperties(for tagName: String) -> Set<CSSPropertyName>? {
+    private struct AllowedCSSProperties {
+        let tagProperties: Set<CSSPropertyName>?
+        let allProperties: Set<CSSPropertyName>?
+
+        func contains(_ property: CSSPropertyName) -> Bool {
+            if let tagProperties, tagProperties.contains(property) {
+                return true
+            }
+            if let allProperties, allProperties.contains(property) {
+                return true
+            }
+            return false
+        }
+    }
+
+    private func configuredCSSProperties(for tagName: String) -> AllowedCSSProperties? {
         let tag = TagName.valueOf(tagName)
         let allTag = TagName.valueOf(":all")
         let tagProperties = cssProperties[tag]
@@ -749,19 +764,12 @@ import Foundation
             return nil
         }
 
-        var allowedProperties = Set<CSSPropertyName>()
-        if let tagProperties {
-            allowedProperties.formUnion(tagProperties)
-        }
-        if let allProperties {
-            allowedProperties.formUnion(allProperties)
-        }
-        return allowedProperties
+        return AllowedCSSProperties(tagProperties: tagProperties, allProperties: allProperties)
     }
 
     // Inline CSS is filtered conservatively: only whitelisted properties survive,
     // comments are stripped, and declarations using common XSS vectors are dropped.
-    private func sanitizeStyleAttribute(_ style: String, allowedProperties: Set<CSSPropertyName>) -> String? {
+    private func sanitizeStyleAttribute(_ style: String, allowedProperties: AllowedCSSProperties) -> String? {
         let safeDeclarations = parseStyleDeclarations(style).compactMap { declaration -> String? in
             let propertyName = declaration.name.lowercased()
             guard allowedProperties.contains(CSSPropertyName.valueOf(propertyName)) else {
@@ -974,6 +982,7 @@ import Foundation
             checkedValue = urlWhitespaceMode.prepareForValidation(attr.getValueUTF8())
         }
 
+        var lowerCheckedValue: [UInt8]? = nil
         for ptl in protocols {
             var prot: String = ptl.toString()
 
@@ -987,7 +996,14 @@ import Foundation
 
             prot += ":"
 
-            if checkedValue.lowercased().hasPrefix(prot.utf8Array) {
+            let lowered: [UInt8]
+            if let cached = lowerCheckedValue {
+                lowered = cached
+            } else {
+                lowered = checkedValue.lowercased()
+                lowerCheckedValue = lowered
+            }
+            if lowered.hasPrefix(prot.utf8Array) {
                 return true
             }
 
@@ -997,7 +1013,23 @@ import Foundation
     }
 
     private func isValidAnchor(_ value: [UInt8]) -> Bool {
-        return value.starts(with: "#".utf8Array) && Pattern(".*\\s.*").matcher(in: String(decoding: value, as: UTF8.self)).count == 0
+        guard value.first == 0x23 else { return false } // '#'
+        var hasNonAscii = false
+        for byte in value {
+            if byte == 0x20 || (byte >= 0x09 && byte <= 0x0D) {
+                return false
+            }
+            if byte >= 0x80 {
+                hasNonAscii = true
+            }
+        }
+        if hasNonAscii {
+            let text = String(decoding: value, as: UTF8.self)
+            for scalar in text.unicodeScalars where scalar.properties.isWhitespace {
+                return false
+            }
+        }
+        return true
     }
 
     public func getEnforcedAttributes(_ tagName: String)throws->Attributes {
