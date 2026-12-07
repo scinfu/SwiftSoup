@@ -182,6 +182,9 @@ final class Tokeniser {
     private let eofToken: Token.EOF = Token.EOF()
     private var lastStartTag: [UInt8]?  // the last start tag emitted, to test appropriate end tag
     private var lastStartTagId: Token.Tag.TagId = .none
+    private var rcdataEndTagLookaheadValid: Bool = false
+    private var rcdataEndTagLookaheadScannedFrom: Int = 0
+    private var rcdataEndTagLookaheadPos: Int? = nil
     private var selfClosingFlagAcknowledged: Bool = true
     private let lowercaseAttributeNames: Bool
     private let attributesNormalizedByDefault: Bool
@@ -379,6 +382,7 @@ final class Tokeniser {
                 lastStartTagId = .none
                 lastStartTag = try startTag.name()
             }
+            rcdataEndTagLookaheadValid = false
             if (startTag._selfClosing) {
                 selfClosingFlagAcknowledged = false
             }
@@ -1041,6 +1045,27 @@ final class Tokeniser {
             return nil
         }
         return lastStartTag
+    }
+
+    /// Cached forward scan for `</<endTagName>` inside RCDATA so repeated `<a`
+    /// sequences do not rescan the rest of the document in O(N^2).
+    @inline(__always)
+    func hasAppropriateEndTagAhead(_ endTagName: [UInt8]) -> Bool {
+        let currentPos = reader.pos
+        if rcdataEndTagLookaheadValid {
+            if let cachedPos = rcdataEndTagLookaheadPos {
+                if cachedPos >= currentPos && currentPos >= rcdataEndTagLookaheadScannedFrom {
+                    return true
+                }
+            } else if currentPos >= rcdataEndTagLookaheadScannedFrom {
+                return false
+            }
+        }
+        let matchPos = reader.firstIndexAsciiCaseInsensitive(prefix: UTF8Arrays.endTagStart, suffix: endTagName)
+        rcdataEndTagLookaheadValid = true
+        rcdataEndTagLookaheadScannedFrom = currentPos
+        rcdataEndTagLookaheadPos = matchPos
+        return matchPos != nil
     }
 
     @inline(__always)
