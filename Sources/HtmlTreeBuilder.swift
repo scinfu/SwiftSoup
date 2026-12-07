@@ -377,7 +377,7 @@ class HtmlTreeBuilder: TreeBuilder {
     }
     
     @discardableResult
-    func insertStartTag(_ startTagName: [UInt8]) throws -> Element {
+    func insertStartTag(_ startTagName: [UInt8], attributes: Attributes? = nil) throws -> Element {
         let tag: Tag
         if settings.preservesTagCase() {
             tag = try Tag.valueOf(startTagName, settings)
@@ -387,7 +387,13 @@ class HtmlTreeBuilder: TreeBuilder {
         } else {
             tag = try Tag.valueOfNormalized(startTagName)
         }
-        let el: Element = Element(tag, baseUri, skipChildReserve: isBulkBuilding)
+        let el: Element
+        if let attributes {
+            el = Element(tag, baseUri, attributes, skipChildReserve: isBulkBuilding)
+            registerPendingAttributes(el)
+        } else {
+            el = Element(tag, baseUri, skipChildReserve: isBulkBuilding)
+        }
         el.treeBuilder = self
         markStructuralChange(el)
         try insert(el)
@@ -1499,9 +1505,11 @@ class HtmlTreeBuilder: TreeBuilder {
             
             // 8. create new element from element, 9 insert into current node, onto stack
             skip = false // can only skip increment from 4.
-            let newEl: Element = try insertStartTag(entry!.nodeNameUTF8())
+            let newEl: Element = try insertStartTag(
+                entry!.nodeNameUTF8(),
+                attributes: entry!.attributes?.cloneForParserIfNonEmpty()
+            )
             // newEl.namespace(entry.namespace()) // todo: namespaces
-            newEl.getAttributes()?.addAll(incoming: entry!.getAttributes())
             
             // 10. replace entry with new entry
             formattingElements[pos] = newEl

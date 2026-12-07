@@ -162,6 +162,17 @@ open class Attributes: NSCopying {
         self.hasUppercaseKeys = hasUppercaseKeys
     }
 
+    private init(
+        copyingPendingAttributes pendingAttributes: [PendingAttribute],
+        hasUppercaseKeys: Bool,
+        pendingNamesAreCanonical: Bool
+    ) {
+        self.pendingAttributes = pendingAttributes
+        self.pendingAttributesCount = pendingAttributes.count
+        self.hasUppercaseKeys = hasUppercaseKeys
+        self.pendingNamesAreCanonical = pendingNamesAreCanonical
+    }
+
     /// Adopts a token's deferred attributes before an element owns this collection.
     internal init(pendingAttributes: [PendingAttribute]) {
         self.pendingAttributes = pendingAttributes
@@ -1338,6 +1349,31 @@ open class Attributes: NSCopying {
     open func clone() -> Attributes {
         ensureMaterialized()
         return self.copy() as! Attributes
+    }
+
+    /// Clones attributes for parser-synthesized copies (reconstructed formatting
+    /// elements and adoption agency elements) without eagerly allocating empty
+    /// collections or materializing deferred parser attributes.
+    @inline(__always)
+    internal func cloneForParserIfNonEmpty() -> Attributes? {
+        if attributes.isEmpty {
+            guard pendingAttributesCount > 0 else { return nil }
+            // Validate deferred names once on the source so reconstructed copies
+            // inherit canonical status (avoiding repeated scans/sets on reads)
+            // and malformed/duplicate batches materialize once before cloning.
+            ensureCanonicalPendingNames()
+            if attributes.isEmpty {
+                guard let pending = pendingAttributes, !pending.isEmpty else {
+                    return nil
+                }
+                return Attributes(
+                    copyingPendingAttributes: pending,
+                    hasUppercaseKeys: hasUppercaseKeys,
+                    pendingNamesAreCanonical: true
+                )
+            }
+        }
+        return clone()
     }
     
     @inline(__always)

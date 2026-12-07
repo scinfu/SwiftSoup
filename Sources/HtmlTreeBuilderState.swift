@@ -1160,9 +1160,14 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try commonAncestor!.appendChild(lastNode!)
                         }
 
-                        let adopter: Element = Element(formatEl!.tag(), tb.getBaseUri())
+                        let adopter: Element
+                        if let clonedAttributes = formatEl!.attributes?.cloneForParserIfNonEmpty() {
+                            adopter = Element(formatEl!.tag(), tb.getBaseUri(), clonedAttributes, skipChildReserve: tb.isBulkBuilding)
+                            tb.registerPendingAttributes(adopter)
+                        } else {
+                            adopter = Element(formatEl!.tag(), tb.getBaseUri(), skipChildReserve: tb.isBulkBuilding)
+                        }
                         adopter.treeBuilder = tb
-                        adopter.getAttributes()?.addAll(incoming: formatEl!.getAttributes())
                         let childNodes: [Node] = furthestBlock!.getChildNodes()
                         for childNode: Node in childNodes {
                             try adopter.appendChild(childNode) // append will reparent. thus the clone to avoid concurrent mod.
