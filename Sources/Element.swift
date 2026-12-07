@@ -2937,6 +2937,9 @@ internal extension Element {
             if let el = node as? Element {
                 el.isTagQueryIndexDirty = true
                 el.invalidateSelectorResultCache()
+                if let document = el as? Document {
+                    document.invalidateShellElementCache()
+                }
             }
             current = node.parentNode
         }
@@ -3011,9 +3014,6 @@ internal extension Element {
             if let el = node as? Element {
                 el.isAttributeValueQueryIndexDirty = true
                 el.invalidateSelectorResultCache()
-                if let document = el as? Document {
-                    document.invalidateShellElementCache()
-                }
             }
             current = node.parentNode
         }

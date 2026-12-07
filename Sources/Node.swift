@@ -1247,7 +1247,11 @@ open class Node: Equatable, Hashable {
         var descending = true
         var totalPromoted = 0
         for node in nodes where node.parentNode === self {
-            guard targetIds.insert(ObjectIdentifier(node)).inserted else { continue }
+            guard targetIds.insert(ObjectIdentifier(node)).inserted else {
+                // Duplicate entries must preserve sequential unwrap() error semantics.
+                for element in nodes { try element.unwrap() }
+                return
+            }
             for child in node.childNodes {
                 guard Self.isBuiltInMutationNode(child) else {
                     for element in nodes { try element.unwrap() }
@@ -1299,9 +1303,39 @@ open class Node: Equatable, Hashable {
             if targetIds.contains(ObjectIdentifier(current)) {
                 let promoted = current.childNodes
                 current.childNodes.removeAll(keepingCapacity: false)
-                current.parentNode = nil
+                if let currentEl = current as? Element {
+                    let prevSuppress = currentEl.suppressQueryIndexDirty
+                    currentEl.suppressQueryIndexDirty = true
+                    currentEl.parentNode = nil
+                    currentEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && currentEl.treeBuilder?.isBulkBuilding != true {
+                        currentEl.isTagQueryIndexDirty = true
+                        currentEl.isClassQueryIndexDirty = true
+                        currentEl.isIdQueryIndexDirty = true
+                        currentEl.isAttributeQueryIndexDirty = true
+                        currentEl.isAttributeValueQueryIndexDirty = true
+                        currentEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    current.parentNode = nil
+                }
                 for child in promoted {
-                    child.parentNode = self
+                    if let childEl = child as? Element {
+                        let prevSuppress = childEl.suppressQueryIndexDirty
+                        childEl.suppressQueryIndexDirty = true
+                        childEl.parentNode = self
+                        childEl.suppressQueryIndexDirty = prevSuppress
+                        if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                            childEl.isTagQueryIndexDirty = true
+                            childEl.isClassQueryIndexDirty = true
+                            childEl.isIdQueryIndexDirty = true
+                            childEl.isAttributeQueryIndexDirty = true
+                            childEl.isAttributeValueQueryIndexDirty = true
+                            childEl.invalidateSelectorResultCache()
+                        }
+                    } else {
+                        child.parentNode = self
+                    }
                     child.treeBuilder = self.treeBuilder
                     child.markSourceDirty()
                     rebuilt.append(child)
@@ -1331,7 +1365,7 @@ open class Node: Equatable, Hashable {
         for node in nodes where node.parentNode === self {
             let idx = node.siblingIndex
             if idx < firstIndex { firstIndex = idx }
-            let parsed = try Parser.parseFragment(html, context, node.getBaseUriUTF8())
+            let parsed = try Parser.parseMutationFragment(html.utf8Array, context, node.getBaseUriUTF8())
             guard !parsed.isEmpty else { continue }
             versionBumps += 1
             totalInserted += parsed.count
@@ -1358,7 +1392,14 @@ open class Node: Equatable, Hashable {
             let current = childNodes[idx]
             if before, let batch = insertionsByIndex[idx] {
                 for child in batch {
-                    child.parentNode = self
+                    if let childEl = child as? Element {
+                        let prevSuppress = childEl.suppressQueryIndexDirty
+                        childEl.suppressQueryIndexDirty = true
+                        childEl.parentNode = self
+                        childEl.suppressQueryIndexDirty = prevSuppress
+                    } else {
+                        child.parentNode = self
+                    }
                     child.treeBuilder = self.treeBuilder
                     child.markSourceDirty()
                     rebuilt.append(child)
@@ -1367,7 +1408,14 @@ open class Node: Equatable, Hashable {
             rebuilt.append(current)
             if !before, let batch = insertionsByIndex[idx] {
                 for child in batch {
-                    child.parentNode = self
+                    if let childEl = child as? Element {
+                        let prevSuppress = childEl.suppressQueryIndexDirty
+                        childEl.suppressQueryIndexDirty = true
+                        childEl.parentNode = self
+                        childEl.suppressQueryIndexDirty = prevSuppress
+                    } else {
+                        child.parentNode = self
+                    }
                     child.treeBuilder = self.treeBuilder
                     child.markSourceDirty()
                     rebuilt.append(child)
@@ -1586,6 +1634,7 @@ open class Node: Equatable, Hashable {
         var nextChild: Int
         let childPreserveWhitespace: Bool
         let childHasCustomAncestor: Bool
+        let childDocument: Document?
     }
 
     @inline(__always)
@@ -1594,20 +1643,22 @@ open class Node: Equatable, Hashable {
         // Snapshot each parent's children after its head callback, just as the
         // recursive for-in traversal did. Each frame represents one active ancestor,
         // so its stack position determines depth without storing it separately.
-        let rootDocument = ownerDocument()
+        let initialDocument = ownerDocument()
         let initialPreserveWhitespace = Element.preserveWhitespace(parentNode)
         var frames: [SerializationFrame] = []
         var current: Node? = self
         var currentPreserveWhitespace = initialPreserveWhitespace
         var currentHasCustomAncestor = false
+        var currentDocument = initialDocument
         while let node = current {
             let nodeDepth = depth + frames.count
             let nodeIsBuiltIn = Self.isBuiltInMutationNode(node)
             let useCachedContext = !currentHasCustomAncestor && nodeIsBuiltIn
+            let effectiveDocument = (node as? Document) ?? currentDocument
             if let raw = node.rawSourceSlice(
                 out,
                 allowRawSource: allowRawSource,
-                cachedDocument: rootDocument,
+                cachedDocument: effectiveDocument,
                 useCachedDocument: useCachedContext
             ) {
                 accum.append(raw)
@@ -1633,11 +1684,13 @@ open class Node: Equatable, Hashable {
                         children: children,
                         nextChild: 1,
                         childPreserveWhitespace: nextPreserve,
-                        childHasCustomAncestor: nextHasCustom
+                        childHasCustomAncestor: nextHasCustom,
+                        childDocument: effectiveDocument
                     ))
                     current = first
                     currentPreserveWhitespace = nextPreserve
                     currentHasCustomAncestor = nextHasCustom
+                    currentDocument = effectiveDocument
                     continue
                 }
                 try node.outerHtmlTail(accum, nodeDepth, out)
@@ -1649,6 +1702,7 @@ open class Node: Equatable, Hashable {
                     current = frame.children[frame.nextChild]
                     currentPreserveWhitespace = frame.childPreserveWhitespace
                     currentHasCustomAncestor = frame.childHasCustomAncestor
+                    currentDocument = frame.childDocument
                     frames[frames.count - 1].nextChild += 1
                     break
                 }
@@ -1682,9 +1736,16 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     public func indent(_ accum: StringBuilder, _ depth: Int, _ out: OutputSettings) {
         accum.appendNewline()
-        let rawPadding = depth * Int(out.indentAmount())
+        let indentAmount = Int(out.indentAmount())
+        guard depth > 0 && indentAmount > 0 else { return }
         let maxPadding = out.maxPaddingWidth()
-        let padding = maxPadding >= 0 ? min(rawPadding, maxPadding) : rawPadding
+        let padding: Int
+        if maxPadding >= 0 {
+            let maxDepthBeforeClamp = maxPadding / indentAmount
+            padding = depth > maxDepthBeforeClamp ? maxPadding : (depth * indentAmount)
+        } else {
+            padding = depth * indentAmount
+        }
         accum.appendSpaces(padding)
     }
     

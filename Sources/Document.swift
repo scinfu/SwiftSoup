@@ -42,6 +42,7 @@ open class Document: Element {
     
     @usableFromInline
     internal var dirtySourceRoots: [ObjectIdentifier: Weak<Node>] = [:]
+    private let shellCacheLock = Mutex()
     private weak var cachedHeadElement: Element? = nil
     private var isHeadCacheValid: Bool = false
     private weak var cachedBodyElement: Element? = nil
@@ -49,10 +50,12 @@ open class Document: Element {
 
     @inline(__always)
     internal func invalidateShellElementCache() {
+        shellCacheLock.lock()
         isHeadCacheValid = false
         cachedHeadElement = nil
         isBodyCacheValid = false
         cachedBodyElement = nil
+        shellCacheLock.unlock()
     }
 
 
@@ -120,12 +123,18 @@ open class Document: Element {
      */
     public func head() -> Element? {
         if treeBuilder?.isBulkBuilding != true {
+            shellCacheLock.lock()
             if isHeadCacheValid {
-                return cachedHeadElement
+                let cached = cachedHeadElement
+                shellCacheLock.unlock()
+                return cached
             }
+            shellCacheLock.unlock()
             let found = findFirstElementByTagName(UTF8Arrays.head, self)
+            shellCacheLock.lock()
             cachedHeadElement = found
             isHeadCacheValid = true
+            shellCacheLock.unlock()
             return found
         }
         return findFirstElementByTagName(UTF8Arrays.head, self)
@@ -137,12 +146,18 @@ open class Document: Element {
      */
     public func body() -> Element? {
         if treeBuilder?.isBulkBuilding != true {
+            shellCacheLock.lock()
             if isBodyCacheValid {
-                return cachedBodyElement
+                let cached = cachedBodyElement
+                shellCacheLock.unlock()
+                return cached
             }
+            shellCacheLock.unlock()
             let found = findFirstElementByTagName(UTF8Arrays.body, self)
+            shellCacheLock.lock()
             cachedBodyElement = found
             isBodyCacheValid = true
+            shellCacheLock.unlock()
             return found
         }
         return findFirstElementByTagName(UTF8Arrays.body, self)
@@ -1077,7 +1092,7 @@ public class OutputSettings: NSCopying {
     @discardableResult
     @inline(__always)
     public func maxPaddingWidth(maxPaddingWidth: Int) -> OutputSettings {
-        _maxPaddingWidth = maxPaddingWidth
+        _maxPaddingWidth = maxPaddingWidth < 0 ? -1 : maxPaddingWidth
         return self
     }
 

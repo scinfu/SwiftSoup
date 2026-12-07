@@ -99,6 +99,7 @@ extension Cleaner {
 			} else {
 				child.parentNode = parent
 			}
+			child.treeBuilder = parent.treeBuilder
 		}
 
 		public func head(_ source: Node, _ depth: Int) throws {

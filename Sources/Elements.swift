@@ -461,21 +461,30 @@ open class Elements: NSCopying {
 		}
 		let elements = this
 		try elements[0].unwrap()
-		let remaining = elements.dropFirst()
-		guard remaining.count > 1,
-		      remaining.allSatisfy({ $0.parentNode != nil }),
-		      let groups = RemovalPreflight.groups(for: remaining) else {
-			for element in remaining {
-				try element.unwrap()
+		var index = 1
+		let total = elements.count
+		while index < total {
+			guard let parent = elements[index].parentNode else {
+				try elements[index].unwrap()
+				index += 1
+				continue
 			}
-			return self
-		}
-		for group in groups {
-			if group.range.count == 1 {
-				try elements[group.range.lowerBound].unwrap()
+			var end = index + 1
+			while end < total && elements[end].parentNode === parent {
+				end += 1
+			}
+			let run = elements[index..<end]
+			if run.count > 1,
+			   let groups = RemovalPreflight.groups(for: run),
+			   groups.count == 1,
+			   groups[0].parent === parent {
+				try parent.unwrapChildren(run)
 			} else {
-				try group.parent.unwrapChildren(elements[group.range])
+				for element in run {
+					try element.unwrap()
+				}
 			}
+			index = end
 		}
 		return self
 	}

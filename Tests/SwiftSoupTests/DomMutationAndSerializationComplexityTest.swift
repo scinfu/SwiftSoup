@@ -243,4 +243,33 @@ final class DomMutationAndSerializationComplexityTest: XCTestCase {
         XCTAssertLessThan(prettyDeep.utf8.count, 400_000)
         XCTAssertLessThan(elapsed, 10, "Round-2 DOM/serialization checks took \(elapsed) s (\(breakdown))")
     }
+
+    func testBodyHeadCacheInvalidatesOnTagRenameXmlBeforeAfterAndNestedUnwrap() throws {
+        // 1. Document.head()/body() cache must invalidate when tags are renamed.
+        let doc = try SwiftSoup.parse("<html><head></head><body><p>hi</p></body></html>")
+        let body = try XCTUnwrap(doc.body())
+        let head = try XCTUnwrap(doc.head())
+        try body.tagName("div")
+        XCTAssertNil(doc.body())
+        try body.tagName("body")
+        XCTAssertTrue(doc.body() === body)
+        try head.tagName("section")
+        XCTAssertNil(doc.head())
+
+        // 2. Elements.before/after on XML documents must preserve case & XML syntax for all siblings.
+        let xmlDoc = try SwiftSoup.parse("<Root><Item>1</Item><Item>2</Item><Item>3</Item></Root>", "", Parser.xmlParser())
+        xmlDoc.outputSettings().prettyPrint(pretty: false)
+        try xmlDoc.select("Item").before("<MyTag/>")
+        XCTAssertEqual(try xmlDoc.select("MyTag").array().map { $0.tagName() }, ["MyTag", "MyTag", "MyTag"])
+
+        // 3. Elements.unwrap must unwrap descendants promoted by earlier groups and throw on duplicates.
+        let nested = try SwiftSoup.parse("<div><a><b><c>text</c></b></a></div>")
+        let targets = try nested.select("a, b, c")
+        try targets.unwrap()
+        XCTAssertEqual(try XCTUnwrap(nested.select("div").first()).html(), "text")
+
+        let dupDoc = try SwiftSoup.parse("<div><span>1</span><span>2</span></div>")
+        let firstSpan = try XCTUnwrap(dupDoc.select("span").first())
+        XCTAssertThrowsError(try Elements([firstSpan, firstSpan]).unwrap())
+    }
 }
