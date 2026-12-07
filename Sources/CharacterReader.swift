@@ -242,23 +242,27 @@ public final class CharacterReader {
         guard pos > start else { return }
         
         var index = pos
-        var scalarLength = 1
+        let minIndex = max(start, pos - 4)
         
-        // Decode previous scalar from current position
-        while index > start {
+        // Decode previous scalar from current position (at most 4 UTF-8 bytes back).
+        while index > minIndex {
             index -= 1
             // UTF8 decoders buffer input; each new iterator needs fresh state.
             var utf8Decoder = UTF8()
             var iterator = input[index..<pos].makeIterator()
             switch utf8Decoder.decode(&iterator) {
             case .scalarValue(let scalar):
-                scalarLength = UTF8.width(scalar)
-                pos -= scalarLength
-                return
+                let scalarLength = UTF8.width(scalar)
+                if index + scalarLength == pos {
+                    pos = index
+                    return
+                }
             case .emptyInput, .error:
-                break // Continue moving back until a valid scalar is found
+                break // Continue moving back up to 4 bytes
             }
         }
+        // Invalid UTF-8 byte sequence: step back by one byte in O(1).
+        pos -= 1
     }
     
     public func advance() {
@@ -1051,6 +1055,18 @@ public final class CharacterReader {
         return slice(start, end)
     }
     
+    private var cachedDecodedString: String? = nil
+
+    @inline(__always)
+    private func decodedInputString() -> String {
+        if let cachedDecodedString {
+            return cachedDecodedString
+        }
+        let decoded = String(decoding: input, as: UTF8.self)
+        cachedDecodedString = decoded
+        return decoded
+    }
+
     @inline(__always)
     public func nextIndexOf(_ c: UnicodeScalar) -> String.UTF8View.Index? {
         var buffer = [UInt8](repeating: 0, count: 4)
@@ -1062,17 +1078,15 @@ public final class CharacterReader {
         if length == 0 { return nil }
         let target = Array(buffer[..<length])
         guard let targetIx = nextIndexOf(target) else { return nil }
-        let byteOffset = targetIx
-        let utf8View = String(decoding: input, as: UTF8.self).utf8
-        return utf8View.index(utf8View.startIndex, offsetBy: byteOffset)
+        let utf8View = decodedInputString().utf8
+        return utf8View.index(utf8View.startIndex, offsetBy: targetIx)
     }
     
     public func nextIndexOf(_ seq: String) -> String.UTF8View.Index? {
         let targetUtf8 = seq.utf8Array
         guard let targetIx = nextIndexOf(targetUtf8) else { return nil }
-        let byteOffset = targetIx
-        let utf8View = String(decoding: input, as: UTF8.self).utf8
-        return utf8View.index(utf8View.startIndex, offsetBy: byteOffset)
+        let utf8View = decodedInputString().utf8
+        return utf8View.index(utf8View.startIndex, offsetBy: targetIx)
     }
 
     public func nextIndexOf(_ targetUtf8: [UInt8]) -> Int? {

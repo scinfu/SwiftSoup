@@ -18,6 +18,8 @@ import Foundation
  */
 public class XmlTreeBuilder: TreeBuilder {
     private var isParsingDeclaration = false
+    private var openTagIndices: [[UInt8]: [Int]] = [:]
+    private var openTagStackCount: Int = 0
     
     public override init() {
         super.init()
@@ -46,7 +48,10 @@ public class XmlTreeBuilder: TreeBuilder {
     }
 
     private func initialiseXmlDocument() {
+        openTagIndices.removeAll(keepingCapacity: true)
         stack.append(doc) // place the document onto the stack. differs from HtmlTreeBuilder (not on stack)
+        openTagIndices[doc.nodeNameUTF8(), default: []].append(0)
+        openTagStackCount = stack.count
         doc.outputSettings().syntax(syntax: OutputSettings.Syntax.xml)
         doc.parsedAsXml = true
     }
@@ -122,7 +127,12 @@ public class XmlTreeBuilder: TreeBuilder {
         if (startTag.isSelfClosing()) {
             tokeniser.acknowledgeSelfClosingFlag()
         } else {
+            let index = stack.count
             stack.append(el)
+            if index == openTagStackCount {
+                openTagIndices[el.nodeNameUTF8(), default: []].append(index)
+                openTagStackCount = stack.count
+            }
         }
         return el
     }
@@ -197,13 +207,36 @@ public class XmlTreeBuilder: TreeBuilder {
     @inline(__always)
     private func popStackToClose(_ endTag: Token.EndTag) throws {
         let elName = try endTag.name()
-        
-        // Find the index of the first matching tag from the top
+
+        if type(of: settings) == ParseSettings.self,
+           isBulkBuilding,
+           stack.count == openTagStackCount {
+            guard let index = openTagIndices[elName]?.last else {
+                return
+            }
+            if index < stack.count && stack[index].nodeNameUTF8() == elName {
+                if let endRange = endTag.sourceRange {
+                    stack[index].setSourceRangeEnd(endRange.end)
+                }
+                var i = stack.count
+                while i > index {
+                    i &-= 1
+                    let poppedName = stack[i].nodeNameUTF8()
+                    _ = openTagIndices[poppedName]?.popLast()
+                }
+                stack.removeSubrange(index..<stack.count)
+                openTagStackCount = stack.count
+                return
+            }
+            // Stack was externally mutated while keeping the same count; fall back.
+            openTagStackCount = -1
+        }
+
+        // Fallback if external code mutated the public stack directly.
         let targetIndex = stack.lastIndex {
             $0.nodeNameUTF8() == elName
         }
-        
-        // If found, remove everything from that element upward
+
         if let index = targetIndex {
             if let endRange = endTag.sourceRange {
                 stack[index].setSourceRangeEnd(endRange.end)
@@ -213,6 +246,8 @@ public class XmlTreeBuilder: TreeBuilder {
     }
     
     func parseFragment(_ inputFragment: [UInt8], _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) throws -> Array<Node> {
+        beginBulkAppend()
+        defer { endBulkAppend() }
         initialiseParse(inputFragment, baseUri, errors, settings)
         try runParser()
         return doc.getChildNodes()

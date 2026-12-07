@@ -901,7 +901,9 @@ open class Node: Equatable, Hashable {
             child.markSourceDirty()
         }
         markSourceDirty()
-        bumpTextMutationVersion()
+        if treeBuilder?.isBulkBuilding != true {
+            bumpTextMutationVersion()
+        }
     }
     
     @inline(__always)
@@ -927,7 +929,9 @@ open class Node: Equatable, Hashable {
             input.markSourceDirty()
         }
         markSourceDirty()
-        bumpTextMutationVersion()
+        if treeBuilder?.isBulkBuilding != true {
+            bumpTextMutationVersion()
+        }
     }
 
     @inline(__always)

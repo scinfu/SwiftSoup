@@ -167,7 +167,7 @@ open class DataNode: Node {
         } else {
             rawDataSlice = slice
         }
-        if attributes == nil { bumpTextMutationVersion() }
+        if attributes == nil && treeBuilder?.isBulkBuilding != true { bumpTextMutationVersion() }
         markSourceDirty()
     }
 
