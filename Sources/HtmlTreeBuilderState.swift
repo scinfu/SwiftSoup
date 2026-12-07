@@ -435,7 +435,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     tb.popStackToClose(name)
                     return true
                 }
-                let (found, hitSpecial) = tb.findAnyOtherEndTagTarget(name)
+                let (found, hitSpecial) = tb.findAnyOtherEndTagTarget(name, tagId: tagId)
                 if let node = found {
                     tb.generateImpliedEndTags(name)
                     if let current = tb.currentElement() {

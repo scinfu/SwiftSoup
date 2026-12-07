@@ -117,7 +117,7 @@ class HtmlTreeBuilder: TreeBuilder {
     override func initialiseParse(_ input: [UInt8], _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) {
         resetParseState()
         super.initialiseParse(input, baseUri, errors, settings)
-        allowsIncrementalScopeTracking = type(of: settings) == ParseSettings.self
+        allowsIncrementalScopeTracking = type(of: settings) == ParseSettings.self && !settings.preservesTagCase()
         resetStackTracking()
     }
 
@@ -968,13 +968,17 @@ class HtmlTreeBuilder: TreeBuilder {
     /// matching element on the stack if it appears at or above the topmost special
     /// element, or nil if a special element blocks it (or it is not on the stack).
     @inline(__always)
-    func findAnyOtherEndTagTarget(_ name: [UInt8]) -> (found: Element?, hitSpecial: Bool) {
+    func findAnyOtherEndTagTarget(_ name: [UInt8], tagId: Token.Tag.TagId? = nil) -> (found: Element?, hitSpecial: Bool) {
         guard canUseIncrementalStackTracking else {
             var i = stack.count
             while i > 0 {
                 i &-= 1
                 let node = stack[i]
-                if node.nodeNameUTF8() == name {
+                if let tagId {
+                    if node._tag.tagId == tagId {
+                        return (node, false)
+                    }
+                } else if node.nodeNameUTF8() == name {
                     return (node, false)
                 }
                 if isSpecial(node) {
@@ -1157,6 +1161,8 @@ class HtmlTreeBuilder: TreeBuilder {
                let endName = endTag.normalName(),
                endName == stack[index].nodeNameUTF8() {
                 stack[index].setSourceRangeEnd(endRange.end)
+            } else if (currentToken as? Token.EndTag)?.sourceRange == nil {
+                markStructuralChange(stack[index])
             }
             truncateStack(to: index)
         }
@@ -1693,7 +1699,14 @@ class HtmlTreeBuilder: TreeBuilder {
         // }
         guard let excludeTag = excludeTag else { return }
         let excludeTagId = Token.Tag.tagIdForBytes(excludeTag)
-        var markedStructuralChange = false
+        let top = currentElement()!
+        let topTagId = top._tag.tagId
+        if let excludeTagId, topTagId != .none {
+            if topTagId == excludeTagId { return }
+        } else if top.nodeNameUTF8() == excludeTag {
+            return
+        }
+        markStructuralChange(top)
         while true {
             let current = currentElement()!
             let tagId = current._tag.tagId
@@ -1707,10 +1720,6 @@ class HtmlTreeBuilder: TreeBuilder {
                 guard TagSets.endTags.containsTagId(tagId) else { return }
             } else {
                 guard TagSets.endTags.contains(current.nodeNameUTF8()) else { return }
-            }
-            if !markedStructuralChange {
-                markStructuralChange(current)
-                markedStructuralChange = true
             }
             pop()
         }
@@ -1873,6 +1882,7 @@ class HtmlTreeBuilder: TreeBuilder {
                 return next
             }
         }
+        formattingScopeTagNames.remove(nodeName)
         return nil
     }
 

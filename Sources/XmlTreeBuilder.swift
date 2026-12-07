@@ -208,24 +208,28 @@ public class XmlTreeBuilder: TreeBuilder {
     private func popStackToClose(_ endTag: Token.EndTag) throws {
         let elName = try endTag.name()
 
-        if stack.count == openTagStackCount {
-            guard let index = openTagIndices[elName]?.last,
-                  index < stack.count,
-                  stack[index].nodeNameUTF8() == elName else {
+        if type(of: settings) == ParseSettings.self,
+           isBulkBuilding,
+           stack.count == openTagStackCount {
+            guard let index = openTagIndices[elName]?.last else {
                 return
             }
-            if let endRange = endTag.sourceRange {
-                stack[index].setSourceRangeEnd(endRange.end)
+            if index < stack.count && stack[index].nodeNameUTF8() == elName {
+                if let endRange = endTag.sourceRange {
+                    stack[index].setSourceRangeEnd(endRange.end)
+                }
+                var i = stack.count
+                while i > index {
+                    i &-= 1
+                    let poppedName = stack[i].nodeNameUTF8()
+                    _ = openTagIndices[poppedName]?.popLast()
+                }
+                stack.removeSubrange(index..<stack.count)
+                openTagStackCount = stack.count
+                return
             }
-            var i = stack.count
-            while i > index {
-                i &-= 1
-                let poppedName = stack[i].nodeNameUTF8()
-                openTagIndices[poppedName]?.removeLast()
-            }
-            stack.removeSubrange(index..<stack.count)
-            openTagStackCount = stack.count
-            return
+            // Stack was externally mutated while keeping the same count; fall back.
+            openTagStackCount = -1
         }
 
         // Fallback if external code mutated the public stack directly.

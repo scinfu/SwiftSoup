@@ -129,4 +129,30 @@ final class ParserStackAndXmlComplexityTest: XCTestCase {
         XCTAssertEqual(last, "tail")
         XCTAssertLessThan(elapsed, 5, "StreamReader took \(elapsed) s")
     }
+
+    func testPreserveCaseStackTrackingAndXmlExternalStackMutationAreSafe() throws {
+        // ParseSettings.preserveCase must disable lowercase-only TagId stack tracking so
+        // uppercase known tags (e.g. <DIV>) are found by exact case-sensitive stack lookups.
+        let parser = Parser.htmlParser().settings(ParseSettings.preserveCase)
+        _ = try parser.parseInput("<DIV><P>hello</P></DIV>", "")
+        let tb = parser.getTreeBuilder() as! HtmlTreeBuilder
+        let upperDiv = Element(try Tag.valueOf("DIV", ParseSettings.preserveCase), "")
+        tb.stack.append(upperDiv)
+        XCTAssertTrue(tb.getFromStack("DIV") === upperDiv)
+        XCTAssertTrue(try tb.inScope("DIV"))
+        tb.popStackToClose("DIV".utf8Array)
+        XCTAssertFalse(tb.onStack(upperDiv))
+
+        // XmlTreeBuilder must fall back safely if external code mutates `stack` keeping count equal.
+        let xmlBuilder = XmlTreeBuilder()
+        xmlBuilder.initialiseParse([], [], .noTracking(), .preserveCase)
+        let root = Element(try Tag.valueOf("root", ParseSettings.preserveCase), "")
+        let childA = Element(try Tag.valueOf("a", ParseSettings.preserveCase), "")
+        let childB = Element(try Tag.valueOf("b", ParseSettings.preserveCase), "")
+        xmlBuilder.stack = [root, childA]
+        // Replace top element keeping count identical, then close "b".
+        xmlBuilder.stack[1] = childB
+        _ = try xmlBuilder.processEndTag("b")
+        XCTAssertEqual(xmlBuilder.stack.count, 1)
+    }
 }
