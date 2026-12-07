@@ -338,6 +338,8 @@ open class Element: Node {
     internal var normalizedTagNameIndex: [ByteSlice: [Weak<Element>]]? = nil
     @usableFromInline
     internal var isTagQueryIndexDirty: Bool = false
+    @usableFromInline
+    internal var tagQueryIndexIsComplete: Bool = false
     
     /// Lazily-built class → elements index (normalized lowercase UTF‑8 keys).
     /// Rebuilt on class/DOM mutations to avoid stale results.
@@ -1560,6 +1562,84 @@ open class Element: Node {
         let results = normalizedClassNameIndex?[normalizedSlice]?.compactMap { $0.value } ?? []
         return Elements(results)
     }
+
+    /// Selects the smallest non-empty indexed bucket across `normalizedClasses`.
+    /// Returns `(Elements(), -1)` immediately if any class has zero matches, so
+    /// compound class selectors like `.common.rare` avoid scanning the large bucket.
+    @usableFromInline
+    internal func smallestClassBucketNormalizedBytes(_ normalizedClasses: [[UInt8]]) -> (Elements, Int) {
+        if normalizedClasses.isEmpty {
+            return (Elements(), -1)
+        }
+        for name in normalizedClasses where name.isEmpty {
+            return (Elements(), -1)
+        }
+        if isClassQueryIndexDirty || normalizedClassNameIndex == nil {
+            rebuildQueryIndexesForAllClasses()
+            isClassQueryIndexDirty = false
+        }
+        guard let index = normalizedClassNameIndex else {
+            return (Elements(), -1)
+        }
+        var bestIdx = -1
+        var bestCount = Int.max
+        var bestRefs: [Weak<Element>]? = nil
+        for (idx, name) in normalizedClasses.enumerated() {
+            guard let refs = index[ByteSlice.fromArray(name)], !refs.isEmpty else {
+                return (Elements(), -1)
+            }
+            if refs.count < bestCount {
+                bestCount = refs.count
+                bestIdx = idx
+                bestRefs = refs
+                if bestCount == 1 {
+                    break
+                }
+            }
+        }
+        guard bestIdx >= 0, let refs = bestRefs else {
+            return (Elements(), -1)
+        }
+        return (Elements(refs.compactMap { $0.value }), bestIdx)
+    }
+
+    /// Checks whether this element has all normalized (ASCII-lowercased) class
+    /// names by tokenizing the element's `class` attribute once into a set.
+    @usableFromInline
+    internal func hasAllNormalizedClasses(_ normalizedClasses: [[UInt8]], skipping skipIndex: Int) -> Bool {
+        guard let attributes else { return false }
+        let classSlice: ByteSlice
+        do {
+            classSlice = try attributes.getIgnoreCaseSlice(key: Element.classString)
+        } catch {
+            return false
+        }
+        guard !classSlice.isEmpty else { return false }
+        var tokenSet = Set<ByteSlice>()
+        var idx = 0
+        let count = classSlice.count
+        while idx < count {
+            while idx < count && StringUtil.isAsciiWhitespaceByte(classSlice[idx]) {
+                idx &+= 1
+            }
+            let start = idx
+            while idx < count && !StringUtil.isAsciiWhitespaceByte(classSlice[idx]) {
+                idx &+= 1
+            }
+            if idx > start {
+                let slice = classSlice[start..<idx]
+                let normalized = Attributes.containsAsciiUppercase(slice) ? slice.lowercased() : slice
+                tokenSet.insert(normalized)
+            }
+        }
+        for (i, className) in normalizedClasses.enumerated() {
+            if i == skipIndex { continue }
+            if !tokenSet.contains(ByteSlice.fromArray(className)) {
+                return false
+            }
+        }
+        return true
+    }
     
     /**
      Find elements that have a named attribute set. Case insensitive.
@@ -2356,6 +2436,46 @@ open class Element: Node {
         }
         return accum.toString()
     }
+
+    /// Case-insensitive ASCII search across `data()` contents without allocating
+    /// a concatenated `String`. Returns `nil` if any data/comment node contains
+    /// non-ASCII bytes so callers fall back to Unicode-aware `String` matching.
+    internal func containsDataASCII(_ needleLower: [UInt8]) -> Bool? {
+        guard !needleLower.isEmpty else { return false }
+        var pieces: [ByteSlice] = []
+        var pending = Array(childNodes.reversed())
+        while let node = pending.popLast() {
+            if let data = node as? DataNode {
+                let slice: ByteSlice = type(of: data) == DataNode.self
+                    ? data.wholeDataSlice()
+                    : ByteSlice.fromArray(data.getWholeDataUTF8())
+                if !slice.isEmpty {
+                    guard StringUtil.isAscii(slice) else { return nil }
+                    pieces.append(slice)
+                }
+            } else if let comment = node as? Comment {
+                let slice = ByteSlice.fromArray(comment.getDataUTF8())
+                if !slice.isEmpty {
+                    guard StringUtil.isAscii(slice) else { return nil }
+                    pieces.append(slice)
+                }
+            } else if let element = node as? Element {
+                pending.append(contentsOf: element.childNodes.reversed())
+            }
+        }
+        guard !pieces.isEmpty else { return false }
+        for piece in pieces {
+            if StringUtil.containsLowercaseAscii(piece, needleLower) {
+                return true
+            }
+        }
+        guard pieces.count > 1 else { return false }
+        let accum = StringBuilder()
+        for piece in pieces {
+            accum.append(piece)
+        }
+        return StringUtil.containsLowercaseAscii(ByteSlice.fromArray(Array(accum.buffer)), needleLower)
+    }
     
     /**
      Gets the literal value of this element's "class" attribute, which may include multiple class names, space
@@ -2864,6 +2984,7 @@ internal extension Element {
         while let node = current {
             if let el = node as? Element {
                 el.isTagQueryIndexDirty = true
+                el.tagQueryIndexIsComplete = false
                 el.isClassQueryIndexDirty = true
                 el.isIdQueryIndexDirty = true
                 el.isAttributeQueryIndexDirty = true
@@ -2882,6 +3003,7 @@ internal extension Element {
         while let node = current {
             if let el = node as? Element {
                 el.isTagQueryIndexDirty = true
+                el.tagQueryIndexIsComplete = false
                 el.invalidateSelectorResultCache()
             }
             current = node.parentNode
@@ -3210,7 +3332,38 @@ internal extension Element {
                 }
             }
         }
-        isAttributeValueQueryIndexDirty = true
+        if !isAttributeValueQueryIndexDirty, normalizedAttributeValueIndex != nil {
+            // Incrementally index only the newly admitted key instead of discarding
+            // and rebuilding all hot and dynamic attribute value maps.
+            populateDynamicAttributeValueIndex(for: key)
+        } else {
+            isAttributeValueQueryIndexDirty = true
+        }
+    }
+
+    private func populateDynamicAttributeValueIndex(for key: ByteSlice) {
+        let keyBytes = key.toArray()
+        var valueMap: [ByteSlice: [Weak<Element>]] = [:]
+        if !isAttributeQueryIndexDirty, let attrIndex = normalizedAttributeNameIndex {
+            if let candidates = attrIndex[key] {
+                for weakEl in candidates {
+                    guard let element = weakEl.value, let attrs = element.attributes else { continue }
+                    if let rawValue = try? attrs.getIgnoreCaseSlice(key: keyBytes) {
+                        let normalizedValue = rawValue.trim().lowercased()
+                        valueMap[normalizedValue, default: []].append(Weak(element))
+                    }
+                }
+            }
+        } else {
+            traverseElementsDepthFirst { element in
+                guard let attrs = element.attributes, attrs.hasKeyIgnoreCase(key: keyBytes) else { return }
+                if let rawValue = try? attrs.getIgnoreCaseSlice(key: keyBytes) {
+                    let normalizedValue = rawValue.trim().lowercased()
+                    valueMap[normalizedValue, default: []].append(Weak(element))
+                }
+            }
+        }
+        normalizedAttributeValueIndex?[key] = valueMap
     }
 
     @inline(__always)
@@ -3296,6 +3449,7 @@ internal extension Element {
         if needsTags {
             normalizedTagNameIndex = tagIndex
             isTagQueryIndexDirty = false
+            tagQueryIndexIsComplete = true
         }
         if needsClasses {
             normalizedClassNameIndex = classIndex
@@ -3350,6 +3504,7 @@ internal extension Element {
         
         normalizedTagNameIndex = newIndex
         isTagQueryIndexDirty = false
+        tagQueryIndexIsComplete = true
     }
 
     @usableFromInline
@@ -3358,12 +3513,20 @@ internal extension Element {
         if isTagQueryIndexDirty {
             normalizedTagNameIndex = nil
             isTagQueryIndexDirty = false
-        }
-        if normalizedTagNameIndex == nil {
-            normalizedTagNameIndex = [:]
+            tagQueryIndexIsComplete = false
         }
         if let existing = normalizedTagNameIndex?[key] {
             return existing
+        }
+        if tagQueryIndexIsComplete {
+            return []
+        }
+        if (normalizedTagNameIndex?.count ?? 0) >= 3 {
+            rebuildQueryIndexesForAllTags()
+            return normalizedTagNameIndex?[key] ?? []
+        }
+        if normalizedTagNameIndex == nil {
+            normalizedTagNameIndex = [:]
         }
         var matches: [Weak<Element>] = []
         let childNodeCount = childNodeSize()
@@ -3527,7 +3690,7 @@ internal extension Element {
         let dynamicKeys = dynamicAttributeValueIndexKeySet
         newIndex.reserveCapacity(Element.hotAttributeIndexKeys.count + (dynamicKeys?.count ?? 0))
         traverseElementsDepthFirst { element in
-            if let attrs = element.getAttributes() {
+            if let attrs = element.attributes {
                 attrs.forEachEffectiveAttribute { attr, key in
                     guard Element.isHotAttributeKey(key) || (dynamicKeys?.contains(key) ?? false) else { return }
                     let value = attr.lowerTrimmedValueSlice()
@@ -3543,6 +3706,7 @@ internal extension Element {
     @inlinable
     func rebuildQueryIndexesForThisNodeOnly() {
         normalizedTagNameIndex = nil
+        tagQueryIndexIsComplete = false
         normalizedClassNameIndex = nil
         normalizedIdIndex = nil
         normalizedAttributeNameIndex = nil

@@ -174,10 +174,14 @@ open class CssSelector {
                 root.storeSelectorResult(query, result)
                 return result
             }
+            let effectiveRoots = deduplicatedTopLevelRoots(roots)
+            if effectiveRoots.count == 1, let root = effectiveRoots.first {
+                return try root.getElementsByTagNormalized(tagBytes)
+            }
             var elements: Array<Element> = []
             var seenIds = Set<ObjectIdentifier>()
-            seenIds.reserveCapacity(roots.count * 8)
-            for root in roots {
+            seenIds.reserveCapacity(effectiveRoots.count * 8)
+            for root in effectiveRoots {
                 let found = try root.getElementsByTagNormalized(tagBytes)
                 for el in found.array() {
                     let id = ObjectIdentifier(el)
@@ -217,11 +221,17 @@ open class CssSelector {
         if roots.count == 1, let root = roots.first {
             return try select(evaluator, root)
         }
+        let effectiveRoots = Collector.isRootIndependent(evaluator)
+            ? deduplicatedTopLevelRoots(roots)
+            : roots
+        if effectiveRoots.count == 1, let root = effectiveRoots.first {
+            return try select(evaluator, root)
+        }
         var elements: Array<Element> = []
         var seenIds = Set<ObjectIdentifier>()
-        seenIds.reserveCapacity(roots.count * 8)
+        seenIds.reserveCapacity(effectiveRoots.count * 8)
         // dedupe elements by identity, not equality
-        for root: Element in roots {
+        for root: Element in effectiveRoots {
             let found: Elements = try select(evaluator, root)
             for el: Element in found.array() {
                 let id = ObjectIdentifier(el)
@@ -232,6 +242,53 @@ open class CssSelector {
             }
         }
         return Elements(elements)
+    }
+
+    /// Removes nested built-in roots whose ancestor already appeared earlier in `roots`.
+    /// Preserves exact traversal order for root-independent queries while avoiding O(N^2)
+    /// redundant subtree walks and index builds on nested selections like `doc.select("*").select("p")`.
+    private static func deduplicatedTopLevelRoots(_ roots: [Element]) -> [Element] {
+        guard roots.count > 1 else { return roots }
+        var seenRoots = Set<ObjectIdentifier>()
+        seenRoots.reserveCapacity(roots.count)
+        var ancestorChecked = Set<ObjectIdentifier>()
+        var result: [Element] = []
+        result.reserveCapacity(roots.count)
+        for root in roots {
+            let id = ObjectIdentifier(root)
+            if seenRoots.contains(id) {
+                continue
+            }
+            if SelectorEvalContext.isBuiltInElement(root) {
+                var covered = false
+                var current = root.parentNode as? Element
+                var visited: [ObjectIdentifier] = []
+                while let ancestor = current {
+                    let ancestorId = ObjectIdentifier(ancestor)
+                    if seenRoots.contains(ancestorId) {
+                        covered = true
+                        break
+                    }
+                    if ancestorChecked.contains(ancestorId) {
+                        break
+                    }
+                    if !SelectorEvalContext.isBuiltInElement(ancestor) {
+                        break
+                    }
+                    visited.append(ancestorId)
+                    current = ancestor.parentNode as? Element
+                }
+                if covered {
+                    continue
+                }
+                for ancestorId in visited {
+                    ancestorChecked.insert(ancestorId)
+                }
+            }
+            seenRoots.insert(id)
+            result.append(root)
+        }
+        return result
     }
 
     private func select()throws->Elements {
@@ -315,19 +372,34 @@ open class CssSelector {
             case .className(let className):
                 return root.getElementsByClassNormalizedBytes(className)
             case .classes(let firstClass, let otherClasses):
-                let classElements = root.getElementsByClassNormalizedBytes(firstClass)
-                if classElements.isEmpty { return classElements }
-                if otherClasses.isEmpty { return classElements }
+                if otherClasses.isEmpty {
+                    return root.getElementsByClassNormalizedBytes(firstClass)
+                }
+                var allClasses: [[UInt8]] = []
+                allClasses.reserveCapacity(otherClasses.count + 1)
+                allClasses.append(firstClass)
+                allClasses.append(contentsOf: otherClasses)
+                let (classElements, bestIdx) = root.smallestClassBucketNormalizedBytes(allClasses)
+                if classElements.isEmpty || bestIdx < 0 { return Elements() }
+                let useTokenSet = allClasses.count >= 5
                 let output = Elements()
                 output.reserveCapacity(classElements.size())
                 for el in classElements.array() {
-                    var matchesAll = true
-                    for className in otherClasses where !el.hasClass(className) {
-                        matchesAll = false
-                        break
-                    }
-                    if matchesAll {
-                        output.add(el)
+                    if useTokenSet {
+                        if el.hasAllNormalizedClasses(allClasses, skipping: bestIdx) {
+                            output.add(el)
+                        }
+                    } else {
+                        var matchesAll = true
+                        for (idx, className) in allClasses.enumerated() where idx != bestIdx {
+                            if !el.hasClass(className) {
+                                matchesAll = false
+                                break
+                            }
+                        }
+                        if matchesAll {
+                            output.add(el)
+                        }
                     }
                 }
                 return output
@@ -343,21 +415,34 @@ open class CssSelector {
                 }
                 return output
             case .tagClasses(let tagBytes, let tagId, let firstClass, let otherClasses):
-                let classElements = root.getElementsByClassNormalizedBytes(firstClass)
-                if classElements.isEmpty { return classElements }
+                var allClasses: [[UInt8]] = []
+                allClasses.reserveCapacity(otherClasses.count + 1)
+                allClasses.append(firstClass)
+                allClasses.append(contentsOf: otherClasses)
+                let (classElements, bestIdx) = root.smallestClassBucketNormalizedBytes(allClasses)
+                if classElements.isEmpty || bestIdx < 0 { return Elements() }
+                let useTokenSet = allClasses.count >= 5
                 let output = Elements()
                 output.reserveCapacity(classElements.size())
                 for el in classElements.array() {
                     if !CssSelector.matchesTagBytes(el, tagBytes, tagId) {
                         continue
                     }
-                    var matchesAll = true
-                    for className in otherClasses where !el.hasClass(className) {
-                        matchesAll = false
-                        break
-                    }
-                    if matchesAll {
-                        output.add(el)
+                    if useTokenSet {
+                        if el.hasAllNormalizedClasses(allClasses, skipping: bestIdx) {
+                            output.add(el)
+                        }
+                    } else {
+                        var matchesAll = true
+                        for (idx, className) in allClasses.enumerated() where idx != bestIdx {
+                            if !el.hasClass(className) {
+                                matchesAll = false
+                                break
+                            }
+                        }
+                        if matchesAll {
+                            output.add(el)
+                        }
                     }
                 }
                 return output
@@ -440,15 +525,40 @@ open class CssSelector {
                     }
                     let output = Elements()
                     output.reserveCapacity(candidates.size())
+                    var ancestorMemo: [ObjectIdentifier: Bool]? = nil
+                    var totalSteps = 0
+                    var path: [ObjectIdentifier] = []
                     for el in candidates.array() {
+                        if el === root { continue }
                         var parent = el.parent()
                         var matched = false
+                        let useMemo = ancestorMemo != nil
+                        if useMemo { path.removeAll(keepingCapacity: true) }
                         while let current = parent {
+                            totalSteps &+= 1
                             if current === target {
                                 matched = true
                                 break
                             }
+                            if current === root {
+                                break
+                            }
+                            if let memo = ancestorMemo {
+                                let cid = ObjectIdentifier(current)
+                                if let cached = memo[cid] {
+                                    matched = cached
+                                    break
+                                }
+                                path.append(cid)
+                            } else if totalSteps > 256 {
+                                ancestorMemo = [:]
+                            }
                             parent = current.parent()
+                        }
+                        if useMemo, !path.isEmpty {
+                            for cid in path {
+                                ancestorMemo?[cid] = matched
+                            }
                         }
                         if matched {
                             output.add(el)
@@ -457,20 +567,42 @@ open class CssSelector {
                     return output
                 }
                 let candidateCount = candidates.size()
-                if leftCount <= 8 || candidateCount <= 16 {
+                if leftCount <= 8 {
                     let leftArray = leftElements.array()
                     let output = Elements()
                     output.reserveCapacity(candidateCount)
+                    var ancestorMemo: [ObjectIdentifier: Bool]? = nil
+                    var totalSteps = 0
+                    var path: [ObjectIdentifier] = []
                     for el in candidates.array() {
+                        if el === root { continue }
                         var parent = el.parent()
                         var matched = false
+                        let useMemo = ancestorMemo != nil
+                        if useMemo { path.removeAll(keepingCapacity: true) }
                         while let current = parent {
+                            totalSteps &+= 1
                             for ancestor in leftArray where current === ancestor {
                                 matched = true
                                 break
                             }
-                            if matched { break }
+                            if matched || current === root { break }
+                            if let memo = ancestorMemo {
+                                let cid = ObjectIdentifier(current)
+                                if let cached = memo[cid] {
+                                    matched = cached
+                                    break
+                                }
+                                path.append(cid)
+                            } else if totalSteps > 256 {
+                                ancestorMemo = [:]
+                            }
                             parent = current.parent()
+                        }
+                        if useMemo, !path.isEmpty {
+                            for cid in path {
+                                ancestorMemo?[cid] = matched
+                            }
                         }
                         if matched {
                             output.add(el)
@@ -485,15 +617,40 @@ open class CssSelector {
                 }
                 let output = Elements()
                 output.reserveCapacity(candidateCount)
+                var ancestorMemo: [ObjectIdentifier: Bool]? = nil
+                var totalSteps = 0
+                var path: [ObjectIdentifier] = []
                 for el in candidates.array() {
+                    if el === root { continue }
                     var parent = el.parent()
                     var matched = false
+                    let useMemo = ancestorMemo != nil
+                    if useMemo { path.removeAll(keepingCapacity: true) }
                     while let current = parent {
-                        if leftIds.contains(ObjectIdentifier(current)) {
+                        totalSteps &+= 1
+                        let cid = ObjectIdentifier(current)
+                        if leftIds.contains(cid) {
                             matched = true
                             break
                         }
+                        if current === root {
+                            break
+                        }
+                        if let memo = ancestorMemo {
+                            if let cached = memo[cid] {
+                                matched = cached
+                                break
+                            }
+                            path.append(cid)
+                        } else if totalSteps > 256 {
+                            ancestorMemo = [:]
+                        }
                         parent = current.parent()
+                    }
+                    if useMemo, !path.isEmpty {
+                        for cid in path {
+                            ancestorMemo?[cid] = matched
+                        }
                     }
                     if matched {
                         output.add(el)
@@ -1092,13 +1249,14 @@ open class CssSelector {
         if case .none = plan {
             return nil
         }
-        if roots.count == 1, let root = roots.first {
+        let effectiveRoots = deduplicatedTopLevelRoots(roots)
+        if effectiveRoots.count == 1, let root = effectiveRoots.first {
             return try plan.apply(root)
         }
         var elements: Array<Element> = []
         var seenIds = Set<ObjectIdentifier>()
-        seenIds.reserveCapacity(roots.count * 8)
-        for root in roots {
+        seenIds.reserveCapacity(effectiveRoots.count * 8)
+        for root in effectiveRoots {
             guard let found = try plan.apply(root) else {
                 return nil
             }
@@ -1154,20 +1312,25 @@ open class CssSelector {
         let evaluator: Evaluator
     }
 
-    /// Fast‑path for AND chains: pick an indexed candidate set, then filter by the full evaluator list.
-    /// This preserves document order while avoiding a full traversal in common selector shapes.
+    /// Fast‑path for AND chains: pick the single best indexed evaluator by priority first,
+    /// query only that one index, then filter by the remaining evaluators with a shared context.
     private static func fastSelectAnd(_ evaluator: CombiningEvaluator.And, _ root: Element) throws -> Elements? {
         guard evaluator.supportsIndexedCandidateFiltering else { return nil }
-        var best: IndexedCandidate? = nil
+        var bestEval: Evaluator? = nil
+        var bestPriority = Int.max
         for sub in evaluator.evaluators {
-            if let candidate = try indexedCandidate(for: sub, root) {
-                if best == nil || candidate.priority < best!.priority {
-                    best = candidate
-                }
+            if let priority = indexedCandidatePriority(for: sub), priority < bestPriority {
+                bestPriority = priority
+                bestEval = sub
+                if priority == 0 { break }
             }
         }
-        guard let best else { return nil }
+        guard let winner = bestEval,
+              let best = try indexedCandidate(for: winner, root) else {
+            return nil
+        }
 
+        let context = SelectorEvalContext(queryRoot: root)
         let output = Elements()
         output.reserveCapacity(best.elements.size())
         let skipEval = best.evaluator
@@ -1178,7 +1341,7 @@ open class CssSelector {
                     continue
                 }
                 // Preserve And.matches catch-and-continue behavior.
-                if (try? sub.matches(root, element)) == false {
+                if (try? sub.matches(root, element, context)) == false {
                     matchesAll = false
                     break
                 }
@@ -1188,6 +1351,17 @@ open class CssSelector {
             }
         }
         return output
+    }
+
+    private static func indexedCandidatePriority(for evaluator: Evaluator) -> Int? {
+        if evaluator is Evaluator.Id { return 0 }
+        if let eval = evaluator as? Evaluator.AttributeWithValue {
+            return Element.isHotAttributeKey(eval.keyBytes) ? 1 : nil
+        }
+        if evaluator is Evaluator.Class { return 2 }
+        if evaluator is Evaluator.Attribute { return 3 }
+        if let eval = evaluator as? Evaluator.Tag, type(of: eval) == Evaluator.Tag.self { return 4 }
+        return nil
     }
 
     private static func indexedCandidate(for evaluator: Evaluator, _ root: Element) throws -> IndexedCandidate? {
@@ -1225,17 +1399,39 @@ open class CssSelector {
     // exclude set. package open so that Elements can implement .not() selector.
     static func filterOut(_ elements: Array<Element>, _ outs: Array<Element>) -> Elements {
         let output: Elements = Elements()
-        if elements.count >= 64 && outs.count >= 64 {
+        guard !elements.isEmpty else { return output }
+        guard !outs.isEmpty else {
+            output.reserveCapacity(elements.count)
+            for el in elements { output.add(el) }
+            return output
+        }
+        let useHashSet = elements.count >= 256 || outs.count >= 256 || (elements.count * outs.count >= 256)
+        if useHashSet {
             // Element equality requires object identity. Keep input order and
-            // duplicates, but avoid rescanning a large exclusion list per item.
-            var excluded = Set<ObjectIdentifier>()
-            excluded.reserveCapacity(outs.count)
-            for el in outs { excluded.insert(ObjectIdentifier(el)) }
-            for el in elements where !excluded.contains(ObjectIdentifier(el)) {
-                output.add(el)
+            // duplicates while hashing whichever side is smaller to stay O(N + M).
+            if outs.count <= elements.count {
+                var excluded = Set<ObjectIdentifier>()
+                excluded.reserveCapacity(outs.count)
+                for el in outs { excluded.insert(ObjectIdentifier(el)) }
+                for el in elements where !excluded.contains(ObjectIdentifier(el)) {
+                    output.add(el)
+                }
+            } else {
+                var remaining = Set<ObjectIdentifier>()
+                remaining.reserveCapacity(elements.count)
+                for el in elements { remaining.insert(ObjectIdentifier(el)) }
+                for el in outs {
+                    remaining.remove(ObjectIdentifier(el))
+                    if remaining.isEmpty { break }
+                }
+                if !remaining.isEmpty {
+                    for el in elements where remaining.contains(ObjectIdentifier(el)) {
+                        output.add(el)
+                    }
+                }
             }
         } else {
-            // Small or strongly asymmetric inputs do not amortize a hash table.
+            // Tiny inputs do not amortize a hash table.
             for el in elements where !outs.contains(el) {
                 output.add(el)
             }

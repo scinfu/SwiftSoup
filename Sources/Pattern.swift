@@ -35,11 +35,17 @@ public struct Pattern: Sendable {
             let nsString = NSString(string: text)
             let results = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsString.length))
 
-            return Matcher(results, text)
+            return Matcher(results, text, nsString)
         } catch let error {
             print("invalid regex: \(error.localizedDescription)")
             return Matcher([], text)
         }
+    }
+
+    internal func hasMatch(in text: String) -> Bool {
+        guard let regex = try? compiled.get() else { return false }
+        let nsString = NSString(string: text)
+        return regex.firstMatch(in: text, options: [], range: NSRange(location: 0, length: nsString.length)) != nil
     }
 
     public func toString() -> String {
@@ -50,13 +56,15 @@ public struct Pattern: Sendable {
 public class  Matcher {
     let matches: [NSTextCheckingResult]
     let string: String
+    private let nsString: NSString
     var index: Int = -1
 
     public var count: Int { return matches.count}
 
-    init(_ m: [NSTextCheckingResult], _ s: String) {
+    init(_ m: [NSTextCheckingResult], _ s: String, _ ns: NSString? = nil) {
         matches = m
         string = s
+        nsString = ns ?? NSString(string: s)
     }
 
     @discardableResult
@@ -84,7 +92,7 @@ public class  Matcher {
         if(c.location == NSNotFound) {return nil}
         // Foundation ranges are UTF-16 offsets, not Swift Character offsets.
         // NSString also preserves scalar captures inside a composed grapheme.
-        return (string as NSString).substring(with: c)
+        return nsString.substring(with: c)
     }
     public func group() -> String? {
         return group(0)
