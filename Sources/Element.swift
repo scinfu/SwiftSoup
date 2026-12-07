@@ -338,6 +338,7 @@ open class Element: Node {
     internal var normalizedTagNameIndex: [ByteSlice: [Weak<Element>]]? = nil
     @usableFromInline
     internal var isTagQueryIndexDirty: Bool = false
+    private var tagQueryIndexIsComplete: Bool = false
     
     /// Lazily-built class → elements index (normalized lowercase UTF‑8 keys).
     /// Rebuilt on class/DOM mutations to avoid stale results.
@@ -2864,6 +2865,7 @@ internal extension Element {
         while let node = current {
             if let el = node as? Element {
                 el.isTagQueryIndexDirty = true
+                el.tagQueryIndexIsComplete = false
                 el.isClassQueryIndexDirty = true
                 el.isIdQueryIndexDirty = true
                 el.isAttributeQueryIndexDirty = true
@@ -2882,6 +2884,7 @@ internal extension Element {
         while let node = current {
             if let el = node as? Element {
                 el.isTagQueryIndexDirty = true
+                el.tagQueryIndexIsComplete = false
                 el.invalidateSelectorResultCache()
             }
             current = node.parentNode
@@ -3210,7 +3213,38 @@ internal extension Element {
                 }
             }
         }
-        isAttributeValueQueryIndexDirty = true
+        if !isAttributeValueQueryIndexDirty, normalizedAttributeValueIndex != nil {
+            // Incrementally index only the newly admitted key instead of discarding
+            // and rebuilding all hot and dynamic attribute value maps.
+            populateDynamicAttributeValueIndex(for: key)
+        } else {
+            isAttributeValueQueryIndexDirty = true
+        }
+    }
+
+    private func populateDynamicAttributeValueIndex(for key: ByteSlice) {
+        let keyBytes = key.toArray()
+        var valueMap: [ByteSlice: [Weak<Element>]] = [:]
+        if !isAttributeQueryIndexDirty, let attrIndex = normalizedAttributeNameIndex {
+            if let candidates = attrIndex[key] {
+                for weakEl in candidates {
+                    guard let element = weakEl.value, let attrs = element.attributes else { continue }
+                    if let rawValue = try? attrs.getIgnoreCaseSlice(key: keyBytes) {
+                        let normalizedValue = rawValue.trim().lowercased()
+                        valueMap[normalizedValue, default: []].append(Weak(element))
+                    }
+                }
+            }
+        } else {
+            traverseElementsDepthFirst { element in
+                guard let attrs = element.attributes, attrs.hasKeyIgnoreCase(key: keyBytes) else { return }
+                if let rawValue = try? attrs.getIgnoreCaseSlice(key: keyBytes) {
+                    let normalizedValue = rawValue.trim().lowercased()
+                    valueMap[normalizedValue, default: []].append(Weak(element))
+                }
+            }
+        }
+        normalizedAttributeValueIndex?[key] = valueMap
     }
 
     @inline(__always)
@@ -3296,6 +3330,7 @@ internal extension Element {
         if needsTags {
             normalizedTagNameIndex = tagIndex
             isTagQueryIndexDirty = false
+            tagQueryIndexIsComplete = true
         }
         if needsClasses {
             normalizedClassNameIndex = classIndex
@@ -3350,6 +3385,7 @@ internal extension Element {
         
         normalizedTagNameIndex = newIndex
         isTagQueryIndexDirty = false
+        tagQueryIndexIsComplete = true
     }
 
     @usableFromInline
@@ -3358,12 +3394,20 @@ internal extension Element {
         if isTagQueryIndexDirty {
             normalizedTagNameIndex = nil
             isTagQueryIndexDirty = false
-        }
-        if normalizedTagNameIndex == nil {
-            normalizedTagNameIndex = [:]
+            tagQueryIndexIsComplete = false
         }
         if let existing = normalizedTagNameIndex?[key] {
             return existing
+        }
+        if tagQueryIndexIsComplete {
+            return []
+        }
+        if (normalizedTagNameIndex?.count ?? 0) >= 3 {
+            rebuildQueryIndexesForAllTags()
+            return normalizedTagNameIndex?[key] ?? []
+        }
+        if normalizedTagNameIndex == nil {
+            normalizedTagNameIndex = [:]
         }
         var matches: [Weak<Element>] = []
         let childNodeCount = childNodeSize()
@@ -3527,7 +3571,7 @@ internal extension Element {
         let dynamicKeys = dynamicAttributeValueIndexKeySet
         newIndex.reserveCapacity(Element.hotAttributeIndexKeys.count + (dynamicKeys?.count ?? 0))
         traverseElementsDepthFirst { element in
-            if let attrs = element.getAttributes() {
+            if let attrs = element.attributes {
                 attrs.forEachEffectiveAttribute { attr, key in
                     guard Element.isHotAttributeKey(key) || (dynamicKeys?.contains(key) ?? false) else { return }
                     let value = attr.lowerTrimmedValueSlice()

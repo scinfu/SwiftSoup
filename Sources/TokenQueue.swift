@@ -9,7 +9,7 @@ import Foundation
 
 open class TokenQueue {
     private var queue: String
-    private var pos: Int = 0
+    private var cursor: String.Index
     private static let empty: Character = Character(UnicodeScalar(0))
     private static let ESC: Character = "\\" // escape char for chomp balanced.
 
@@ -19,6 +19,34 @@ open class TokenQueue {
      */
     public init (_ data: String) {
         queue = data
+        cursor = data.startIndex
+    }
+
+    @inline(__always)
+    private func normalizeCursorToCharacterBoundary() {
+        guard cursor < queue.endIndex, cursor.samePosition(in: queue) == nil else { return }
+        // A byte/scalar CSS helper advanced into the middle of a Swift grapheme
+        // (e.g. an ASCII delimiter followed by a combining mark). Materialize the
+        // remaining UTF-8 bytes only when a Character-level API is invoked.
+        queue = String(decoding: queue.utf8[cursor...], as: UTF8.self)
+        cursor = queue.startIndex
+    }
+
+    @inline(__always)
+    private func matchEndIndex(_ seq: String, ignoreCase: Bool) -> String.Index? {
+        normalizeCursorToCharacterBoundary()
+        var lhs = cursor
+        for expected in seq {
+            guard lhs < queue.endIndex else { return nil }
+            let actual = queue[lhs]
+            if ignoreCase {
+                if actual.lowercase != expected.lowercase { return nil }
+            } else if actual != expected {
+                return nil
+            }
+            queue.formIndex(after: &lhs)
+        }
+        return lhs
     }
 
     /**
@@ -26,11 +54,12 @@ open class TokenQueue {
      - returns: true if no data left in queue.
      */
     open func isEmpty() -> Bool {
-        return remainingLength() == 0
+        return cursor >= queue.endIndex
     }
 
     private func remainingLength() -> Int {
-        return queue.count - pos
+        normalizeCursorToCharacterBoundary()
+        return queue.distance(from: cursor, to: queue.endIndex)
     }
 
     /**
@@ -38,7 +67,8 @@ open class TokenQueue {
      - returns: First character, or 0 if empty.
      */
     open func peek() -> Character {
-        return isEmpty() ? Character(UnicodeScalar(0)) : queue[pos]
+        normalizeCursorToCharacterBoundary()
+        return cursor >= queue.endIndex ? Character(UnicodeScalar(0)) : queue[cursor]
     }
 
     /**
@@ -55,8 +85,14 @@ open class TokenQueue {
      */
     open func addFirst(_ seq: String) {
         // not very performant, but an edge case
-        queue = seq + queue.substring(pos)
-        pos = 0
+        if cursor >= queue.endIndex {
+            queue = seq
+        } else if cursor.samePosition(in: queue) != nil {
+            queue = seq + queue[cursor...]
+        } else {
+            queue = seq + String(decoding: queue.utf8[cursor...], as: UTF8.self)
+        }
+        cursor = queue.startIndex
     }
 
     /**
@@ -65,13 +101,7 @@ open class TokenQueue {
      - returns: true if the next characters match.
      */
     open func matches(_ seq: String) -> Bool {
-        return queue.regionMatches(
-            ignoreCase: true,
-            selfOffset: pos,
-            other: seq,
-            otherOffset: 0,
-            targetLength: seq.count
-        )
+        return matchEndIndex(seq, ignoreCase: true) != nil
     }
 
     /**
@@ -80,7 +110,7 @@ open class TokenQueue {
      - returns: true if matched, false if not
      */
     open func matchesCS(_ seq: String) -> Bool {
-        return queue.startsWith(seq, pos)
+        return matchEndIndex(seq, ignoreCase: false) != nil
     }
 
     /**
@@ -102,12 +132,14 @@ open class TokenQueue {
     }
 
     open func matchesAny(_ seq: Character...) -> Bool {
-        if (isEmpty()) {
+        normalizeCursorToCharacterBoundary()
+        if cursor >= queue.endIndex {
             return false
         }
 
+        let current = queue[cursor]
         for c in seq {
-            if (queue[pos] as Character == c) {
+            if current == c {
                 return true
             }
         }
@@ -116,7 +148,12 @@ open class TokenQueue {
 
     open func matchesStartTag() -> Bool {
         // micro opt for matching "<x"
-        return (remainingLength() >= 2 && queue[pos] as Character == "<" && Character.isLetter(queue.charAt(pos+1)))
+        normalizeCursorToCharacterBoundary()
+        guard cursor < queue.endIndex, queue[cursor] == "<" else {
+            return false
+        }
+        let next = queue.index(after: cursor)
+        return next < queue.endIndex && Character.isLetter(queue[next])
     }
 
     /**
@@ -127,8 +164,8 @@ open class TokenQueue {
      */
     @discardableResult
     open func matchChomp(_ seq: String) -> Bool {
-        if (matches(seq)) {
-            pos += seq.count
+        if let end = matchEndIndex(seq, ignoreCase: true) {
+            cursor = end
             return true
         } else {
             return false
@@ -140,7 +177,8 @@ open class TokenQueue {
      - returns: if starts with whitespace
      */
     open func matchesWhitespace() -> Bool {
-        return !isEmpty() && StringUtil.isWhitespace(queue.charAt(pos))
+        normalizeCursorToCharacterBoundary()
+        return cursor < queue.endIndex && StringUtil.isWhitespace(queue[cursor])
     }
 
     /**
@@ -148,15 +186,18 @@ open class TokenQueue {
      - returns: if matches a word character
      */
     open func matchesWord() -> Bool {
-        return !isEmpty() && (Character.isLetterOrDigit(queue.charAt(pos)))
+        normalizeCursorToCharacterBoundary()
+        return cursor < queue.endIndex && Character.isLetterOrDigit(queue[cursor])
     }
 
     /**
      Drops the next character off the queue.
      */
     open func advance() {
-
-        if (!isEmpty()) {pos+=1}
+        normalizeCursorToCharacterBoundary()
+        if cursor < queue.endIndex {
+            queue.formIndex(after: &cursor)
+        }
     }
 
     /**
@@ -164,9 +205,10 @@ open class TokenQueue {
      - returns: first character on queue.
      */
     open func consume() -> Character {
-        let i = pos
-        pos+=1
-        return queue.charAt(i)
+        normalizeCursorToCharacterBoundary()
+        let ch = queue[cursor]
+        queue.formIndex(after: &cursor)
+        return ch
     }
 
     /**
@@ -178,17 +220,10 @@ open class TokenQueue {
      - parameter seq: sequence to remove from head of queue.
      */
     open func consume(_ seq: String)throws {
-        if (!matches(seq)) {
-            //throw new IllegalStateException("Queue did not match expected sequence")
+        guard let end = matchEndIndex(seq, ignoreCase: true) else {
             throw Exception.Error(type: ExceptionType.IllegalArgumentException, Message: "Queue did not match expected sequence")
         }
-        let len = seq.count
-        if (len > remainingLength()) {
-            //throw new IllegalStateException("Queue not long enough to consume sequence")
-            throw Exception.Error(type: ExceptionType.IllegalArgumentException, Message: "Queue not long enough to consume sequence")
-        }
-
-        pos += len
+        cursor = end
     }
 
     /**
@@ -198,41 +233,65 @@ open class TokenQueue {
      */
 	@discardableResult
     open func consumeToSlice(_ seq: String) -> String {
-        let offset = queue.indexOf(seq, pos)
-        if (offset != -1) {
-            let consumed = queue.substring(pos, offset-pos)
-            pos += consumed.count
-            return consumed
-        } else {
-            //return remainder()
+        normalizeCursorToCharacterBoundary()
+        if seq.isEmpty {
+            return ""
+        }
+        var searchStart = cursor
+        while searchStart < queue.endIndex {
+            guard let found = queue[searchStart...].range(of: seq) else {
+                return ""
+            }
+            if let alignedStart = found.lowerBound.samePosition(in: queue),
+               found.upperBound.samePosition(in: queue) != nil {
+                let consumed = String(queue[cursor..<alignedStart])
+                cursor = alignedStart
+                return consumed
+            }
+            searchStart = queue.index(after: found.lowerBound)
         }
         return ""
     }
 
     open func consumeToIgnoreCase(_ seq: String) -> String {
         guard !seq.isEmpty else { return "" }
-        let start = pos
-        let first = seq.substring(0, 1)
+        normalizeCursorToCharacterBoundary()
+        let start = cursor
+        let first = String(seq[seq.startIndex])
         let canScan = first.lowercased() == first.uppercased() // if first is not cased, use index of
-        while (!isEmpty()) {
-            if (matches(seq)) {
+        while cursor < queue.endIndex {
+            if matches(seq) {
                 break
             }
-            if (canScan) {
-                let skip = queue.indexOf(first, pos) - pos
-                if (skip == 0) { // this char is the skip char, but not match, so force advance of pos
-                    pos+=1
-                } else if (skip < 0) { // no chance of finding, grab to end
-                    pos = queue.count
+            if canScan {
+                var searchStart = cursor
+                var foundStart: String.Index? = nil
+                while searchStart < queue.endIndex {
+                    guard let found = queue[searchStart...].range(of: first) else {
+                        break
+                    }
+                    if let aligned = found.lowerBound.samePosition(in: queue),
+                       found.upperBound.samePosition(in: queue) != nil {
+                        foundStart = aligned
+                        break
+                    }
+                    searchStart = queue.index(after: found.lowerBound)
+                }
+                if let foundStart {
+                    if foundStart == cursor { // this char is the skip char, but not match, so force advance
+                        queue.formIndex(after: &cursor)
+                    } else {
+                        cursor = foundStart
+                    }
                 } else {
-                    pos += skip
+                    cursor = queue.endIndex
                 }
             } else {
-                pos+=1
+                queue.formIndex(after: &cursor)
             }
         }
 
-        return queue.substring(start, pos-start)
+        return String(queue[start..<cursor])
     }
 
     /**
@@ -240,18 +299,17 @@ open class TokenQueue {
      - parameter seq: any number of terminators to consume to. **Case insensitive.**
      - returns: consumed string
      */
-    // todo: method name. not good that consumeToSlice cares for case, and consume to any doesn't. And the only use for this
-    // is is a case sensitive time...
     open func consumeToAnySlice(_ seq: String...) -> String {
         return consumeToAnySlice(seq)
     }
     open func consumeToAnySlice(_ seq: [String]) -> String {
-        let start = pos
-        while (!isEmpty() && !matchesAny(seq)) {
-            pos+=1
+        normalizeCursorToCharacterBoundary()
+        let start = cursor
+        while cursor < queue.endIndex && !matchesAny(seq) {
+            queue.formIndex(after: &cursor)
         }
 
-        return queue.substring(start, pos-start)
+        return String(queue[start..<cursor])
     }
 
     // Backward-compatible wrappers.
@@ -309,16 +367,16 @@ open class TokenQueue {
     }
 
     private func chompBalanced(_ open: Character, _ close: Character, preservingDelimiters: Bool) -> String {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
         // CSS delimiters are code points. A combining mark can share their
         // Character, and a Unicode prepend character can absorb a following
         // closer. Preserve the public API's multi-scalar delimiters as well.
         if open.unicodeScalars.count == 1, close.unicodeScalars.count == 1,
            let openScalar = open.unicodeScalars.first, let closeScalar = close.unicodeScalars.first {
-            return chompBalanced(in: queue.unicodeScalars, from: start, open: openScalar, close: closeScalar,
+            return chompBalanced(in: queue.unicodeScalars, from: cursor, open: openScalar, close: closeScalar,
                                  preservingDelimiters: preservingDelimiters)
         }
-        return chompBalanced(in: queue, from: start, open: open, close: close,
+        normalizeCursorToCharacterBoundary()
+        return chompBalanced(in: queue, from: cursor, open: open, close: close,
                              preservingDelimiters: preservingDelimiters)
     }
 
@@ -327,7 +385,7 @@ open class TokenQueue {
                                                       preservingDelimiters: Bool) -> String
         where Characters.Index == String.Index,
               Characters.Element: Equatable & ExpressibleByUnicodeScalarLiteral {
-        var cursor = start
+        var scan = start
         var payloadStart: String.Index?
         var payloadEnd = start
         var depth = 0
@@ -335,9 +393,9 @@ open class TokenQueue {
         var quote: Characters.Element?
 
         repeat {
-            guard cursor < characters.endIndex else { break }
-            let c = characters[cursor]
-            characters.formIndex(after: &cursor)
+            guard scan < characters.endIndex else { break }
+            let c = characters[scan]
+            characters.formIndex(after: &scan)
             if escaped {
                 escaped = false
             } else if c == "\\" {
@@ -348,22 +406,22 @@ open class TokenQueue {
                 quote = c
             } else if c == open {
                 depth += 1
-                if payloadStart == nil { payloadStart = cursor }
+                if payloadStart == nil { payloadStart = scan }
             } else if c == close {
                 depth -= 1
             }
 
             if depth > 0 && payloadStart != nil {
-                payloadEnd = cursor // don't include the outer match pair
+                payloadEnd = scan // don't include the outer match pair
             }
         } while depth > 0
         // A compound selector must retain the actual source spelling, including
         // partial input. Rebuilding open + payload + close invents a delimiter at
         // EOF and can bypass the inner numeric parser or change literal content.
         let result = preservingDelimiters
-            ? String(decoding: queue.utf8[start..<cursor], as: UTF8.self)
+            ? String(decoding: queue.utf8[start..<scan], as: UTF8.self)
             : payloadStart.map { String(decoding: queue.utf8[$0..<payloadEnd], as: UTF8.self) } ?? ""
-        advanceCssPosition(from: start, to: cursor)
+        cursor = scan
         return result
     }
 
@@ -397,9 +455,10 @@ open class TokenQueue {
      */
     @discardableResult
     open func consumeWhitespace() -> Bool {
+        normalizeCursorToCharacterBoundary()
         var seen = false
-        while (matchesWhitespace()) {
-            pos+=1
+        while cursor < queue.endIndex && StringUtil.isWhitespace(queue[cursor]) {
+            queue.formIndex(after: &cursor)
             seen = true
         }
         return seen
@@ -411,11 +470,12 @@ open class TokenQueue {
      */
 	@discardableResult
     open func consumeWord() -> String {
-        let start = pos
-        while (matchesWord()) {
-            pos+=1
+        normalizeCursorToCharacterBoundary()
+        let start = cursor
+        while cursor < queue.endIndex && Character.isLetterOrDigit(queue[cursor]) {
+            queue.formIndex(after: &cursor)
         }
-        return queue.substring(start, pos-start)
+        return String(queue[start..<cursor])
     }
 
     /**
@@ -424,12 +484,17 @@ open class TokenQueue {
      - returns: tag name
      */
     open func consumeTagNameSlice() -> String {
-        let start = pos
-        while (!isEmpty() && (matchesWord() || matchesAny(":", "_", "-"))) {
-            pos+=1
+        normalizeCursorToCharacterBoundary()
+        let start = cursor
+        while cursor < queue.endIndex {
+            let ch = queue[cursor]
+            if Character.isLetterOrDigit(ch) || ch == ":" || ch == "_" || ch == "-" {
+                queue.formIndex(after: &cursor)
+            } else {
+                break
+            }
         }
-
-        return queue.substring(start, pos-start)
+        return String(queue[start..<cursor])
     }
 
     /**
@@ -438,23 +503,26 @@ open class TokenQueue {
      - returns: tag name
      */
     open func consumeElementSelector() -> String {
-        let start = pos
-        while (!isEmpty() && (matchesWord() || matchesAny("*|", "|", "_", "-"))) {
-            pos+=1
+        normalizeCursorToCharacterBoundary()
+        let start = cursor
+        while cursor < queue.endIndex {
+            if matchesWord() || matchesAny("*|", "|", "_", "-") {
+                queue.formIndex(after: &cursor)
+            } else {
+                break
+            }
         }
-
-        return queue.substring(start, pos-start)
+        return String(queue[start..<cursor])
     }
 
     /// Type selectors start with the same identifier bytes as IDs and classes.
     /// Read bytes so a combining mark cannot hide an ASCII syntax character.
     internal func matchesCssElementSelector() -> Bool {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
         let bytes = queue.utf8
-        guard start < bytes.endIndex else { return false }
-        let byte = bytes[start]
+        guard cursor < bytes.endIndex else { return false }
+        let byte = bytes[cursor]
         if byte == 0x2A { // namespace wildcard: *|
-            let next = bytes.index(after: start)
+            let next = bytes.index(after: cursor)
             return next < bytes.endIndex && bytes[next] == 0x7C
         }
         return byte == 0x5C || byte == 0x2D || byte == 0x5F || byte >= 0x80 ||
@@ -469,35 +537,34 @@ open class TokenQueue {
      - returns: identifier
      */
     open func consumeCssIdentifier() -> String {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
-        var cursor = start
+        var scan = cursor
         let bytes = queue.utf8
         let accum = StringBuilder()
-        while cursor < bytes.endIndex {
-            let byte = bytes[cursor]
+        while scan < bytes.endIndex {
+            let byte = bytes[scan]
             if byte == 0x5C { // backslash
-                let escape = cssEscape(at: cursor)
+                let escape = cssEscape(at: scan)
                 if let scalar = escape.scalar {
                     accum.appendCodePoint(scalar)
                 } else {
                     // Preserve the existing handling of non-hex escapes and a trailing backslash.
-                    for byte in bytes[bytes.index(after: cursor)..<escape.end] {
+                    for byte in bytes[bytes.index(after: scan)..<escape.end] {
                         accum.append(byte)
                     }
                 }
-                cursor = escape.end
+                scan = escape.end
             } else if (byte >= 0x30 && byte <= 0x39) ||
                         (byte >= 0x41 && byte <= 0x5A) ||
                         (byte >= 0x61 && byte <= 0x7A) ||
                         byte == 0x2D || byte == 0x5F || byte >= 0x80 {
                 // CSS permits non-ASCII code points, including combining marks after a hex digit.
                 accum.append(byte)
-                bytes.formIndex(after: &cursor)
+                bytes.formIndex(after: &scan)
             } else {
                 break
             }
         }
-        advanceCssPosition(from: start, to: cursor)
+        cursor = scan
         return accum.toString()
     }
 
@@ -518,13 +585,13 @@ open class TokenQueue {
             // An odd run of backslashes escapes the first trailing whitespace
             // code point. Further whitespace is padding. Preserve legacy CRLF
             // escapes as a pair, just as cssEscape(at:) does.
-            var cursor = end
+            var scan = end
             var escaped = false
-            while cursor > start {
-                let previous = bytes.index(before: cursor)
+            while scan > start {
+                let previous = bytes.index(before: scan)
                 guard bytes[previous] == 0x5C else { break }
                 escaped.toggle()
-                cursor = previous
+                scan = previous
             }
             if escaped {
                 let first = bytes[end]
@@ -541,10 +608,9 @@ open class TokenQueue {
     /// Consume an ASCII selector marker even when a following combining mark
     /// shares its Swift Character. CSS syntax operates on code points.
     internal func matchChompCssIdentifierPrefix(_ prefix: UInt8) -> Bool {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
         let bytes = queue.utf8
-        guard start < bytes.endIndex, bytes[start] == prefix else { return false }
-        advanceCssPosition(from: start, to: bytes.index(after: start))
+        guard cursor < bytes.endIndex, bytes[cursor] == prefix else { return false }
+        cursor = bytes.index(after: cursor)
         return true
     }
 
@@ -552,26 +618,24 @@ open class TokenQueue {
     /// content even when Swift groups it with the preceding space.
     @discardableResult
     internal func consumeCssWhitespace() -> Bool {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
         let bytes = queue.utf8
-        var end = start
+        var end = cursor
         while end < bytes.endIndex, StringUtil.isAsciiWhitespaceByte(bytes[end]) {
             bytes.formIndex(after: &end)
         }
-        guard end != start else { return false }
-        advanceCssPosition(from: start, to: end)
+        guard end != cursor else { return false }
+        cursor = end
         return true
     }
 
     /// Consume explicit combinators without consuming adjacent Unicode marks.
     internal func consumeCssCombinator() -> Character? {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
         let bytes = queue.utf8
-        guard start < bytes.endIndex else { return nil }
-        let byte = bytes[start]
+        guard cursor < bytes.endIndex else { return nil }
+        let byte = bytes[cursor]
         switch byte {
         case 0x2C, 0x3E, 0x2B, 0x7E: // , > + ~
-            advanceCssPosition(from: start, to: bytes.index(after: start))
+            cursor = bytes.index(after: cursor)
             return Character(UnicodeScalar(byte))
         default:
             return nil
@@ -582,9 +646,9 @@ open class TokenQueue {
     /// Scan raw bytes so Unicode graphemes cannot swallow ASCII syntax.
     internal func consumeCssSubQuery() -> String {
         var result = ""
-        while !isEmpty() {
-            let start = queue.index(queue.startIndex, offsetBy: pos)
-            let bytes = queue.utf8
+        let bytes = queue.utf8
+        while cursor < bytes.endIndex {
+            let start = cursor
             let byte = bytes[start]
             if byte == 0x5C {
                 result.append(consumeCssEscapeSequence())
@@ -600,7 +664,7 @@ open class TokenQueue {
                     bytes.formIndex(after: &end)
                 }
                 result.append(String(decoding: bytes[start..<end], as: UTF8.self))
-                advanceCssPosition(from: start, to: end)
+                cursor = end
             }
         }
         return result
@@ -616,11 +680,12 @@ open class TokenQueue {
 
     /// Preserve an entire escape while splitting a selector. Its optional whitespace is not a combinator.
     internal func consumeCssEscapeSequence() -> String {
-        let start = queue.index(queue.startIndex, offsetBy: pos)
-        guard start < queue.endIndex, queue.utf8[start] == 0x5C else { return "" }
+        let bytes = queue.utf8
+        guard cursor < bytes.endIndex, bytes[cursor] == 0x5C else { return "" }
+        let start = cursor
         let end = cssEscape(at: start).end
-        let escaped = String(decoding: queue.utf8[start..<end], as: UTF8.self)
-        advanceCssPosition(from: start, to: end)
+        let escaped = String(decoding: bytes[start..<end], as: UTF8.self)
+        cursor = end
         return escaped
     }
 
@@ -630,22 +695,33 @@ open class TokenQueue {
         var branches: [String] = []
         var branch = ""
         var quote: UInt8?
-        while !isEmpty() {
-            let start = queue.index(queue.startIndex, offsetBy: pos)
-            let bytes = queue.utf8
+        let bytes = queue.utf8
+        while cursor < bytes.endIndex {
+            let start = cursor
             let byte = bytes[start]
             if byte == 0x5C { // backslash
                 branch += consumeCssEscapeSequence()
             } else if let openQuote = quote {
-                let end = queue.unicodeScalars.index(after: start)
-                branch += String(decoding: bytes[start..<end], as: UTF8.self)
-                advanceCssPosition(from: start, to: end)
-                if byte == openQuote { quote = nil }
+                if byte == openQuote {
+                    let end = bytes.index(after: start)
+                    branch += String(decoding: bytes[start..<end], as: UTF8.self)
+                    cursor = end
+                    quote = nil
+                } else {
+                    var end = bytes.index(after: start)
+                    while end < bytes.endIndex {
+                        let next = bytes[end]
+                        if next == 0x5C || next == openQuote { break }
+                        bytes.formIndex(after: &end)
+                    }
+                    branch += String(decoding: bytes[start..<end], as: UTF8.self)
+                    cursor = end
+                }
             } else if byte == 0x22 || byte == 0x27 { // double or single quote
                 quote = byte
-                let end = queue.unicodeScalars.index(after: start)
+                let end = bytes.index(after: start)
                 branch += String(decoding: bytes[start..<end], as: UTF8.self)
-                advanceCssPosition(from: start, to: end)
+                cursor = end
             } else if byte == 0x28 || byte == 0x5B { // ( or [
                 let open: Character = byte == 0x28 ? "(" : "["
                 let close: Character = byte == 0x28 ? ")" : "]"
@@ -653,11 +729,10 @@ open class TokenQueue {
             } else if byte == 0x2C { // comma
                 branches.append(branch)
                 branch = ""
-                let end = bytes.index(after: start)
-                advanceCssPosition(from: start, to: end)
+                cursor = bytes.index(after: start)
             } else {
-                // Advance ordinary runs together instead of repeatedly resolving
-                // a Character offset for every scalar in a long selector.
+                // Advance ordinary runs together instead of resolving a Character
+                // offset for every scalar in a long selector.
                 var end = bytes.index(after: start)
                 while end < bytes.endIndex {
                     let next = bytes[end]
@@ -666,7 +741,7 @@ open class TokenQueue {
                     bytes.formIndex(after: &end)
                 }
                 branch += String(decoding: bytes[start..<end], as: UTF8.self)
-                advanceCssPosition(from: start, to: end)
+                cursor = end
             }
         }
         branches.append(branch)
@@ -676,37 +751,37 @@ open class TokenQueue {
     /// A nil scalar means a non-hex escape: retain its literal contents after the backslash.
     private func cssEscape(at start: String.Index) -> (end: String.Index, scalar: UnicodeScalar?) {
         let bytes = queue.utf8
-        var cursor = bytes.index(after: start)
+        var scan = bytes.index(after: start)
         var value: UInt32 = 0
         var digits = 0
-        while cursor < bytes.endIndex, digits < 6, let digit = TokenQueue.cssHexValue(bytes[cursor]) {
+        while scan < bytes.endIndex, digits < 6, let digit = TokenQueue.cssHexValue(bytes[scan]) {
             value = value * 16 + digit
             digits += 1
-            bytes.formIndex(after: &cursor)
+            bytes.formIndex(after: &scan)
         }
         if digits == 0 {
-            if cursor < bytes.endIndex {
-                let first = bytes[cursor]
-                cursor = queue.unicodeScalars.index(after: cursor)
+            if scan < bytes.endIndex {
+                let first = bytes[scan]
+                scan = queue.unicodeScalars.index(after: scan)
                 // Retain the legacy non-hex CRLF escape behavior.
-                if first == 0x0D, cursor < bytes.endIndex, bytes[cursor] == 0x0A {
-                    bytes.formIndex(after: &cursor)
+                if first == 0x0D, scan < bytes.endIndex, bytes[scan] == 0x0A {
+                    bytes.formIndex(after: &scan)
                 }
             }
-            return (cursor, nil)
+            return (scan, nil)
         }
-        if cursor < bytes.endIndex {
-            let terminator = bytes[cursor]
+        if scan < bytes.endIndex {
+            let terminator = bytes[scan]
             if StringUtil.isAsciiWhitespaceByte(terminator) {
-                bytes.formIndex(after: &cursor)
+                bytes.formIndex(after: &scan)
                 // CSS preprocessing treats CRLF as one newline, not two terminators.
-                if terminator == 0x0D, cursor < bytes.endIndex, bytes[cursor] == 0x0A {
-                    bytes.formIndex(after: &cursor)
+                if terminator == 0x0D, scan < bytes.endIndex, bytes[scan] == 0x0A {
+                    bytes.formIndex(after: &scan)
                 }
             }
         }
         let replacement: UnicodeScalar = "\u{FFFD}"
-        return (cursor, value == 0 ? replacement : (UnicodeScalar(value) ?? replacement))
+        return (scan, value == 0 ? replacement : (UnicodeScalar(value) ?? replacement))
     }
 
     @inline(__always)
@@ -719,28 +794,22 @@ open class TokenQueue {
         }
     }
 
-    private func advanceCssPosition(from start: String.Index, to end: String.Index) {
-        if end.samePosition(in: queue) != nil {
-            pos += queue.distance(from: start, to: end)
-        } else {
-            // An ASCII syntax character can share a grapheme with a following combining mark.
-            // Retain every unconsumed code point when advancing through that grapheme.
-            queue = String(decoding: queue.utf8[end...], as: UTF8.self)
-            pos = 0
-        }
-    }
-
     /**
      Consume an attribute key off the queue (letter, digit, `-`, `_`, `:`)
      - returns: attribute key
      */
     open func consumeAttributeKey() -> String {
-        let start = pos
-        while (!isEmpty() && (matchesWord() || matchesAny("-", "_", ":"))) {
-            pos+=1
+        normalizeCursorToCharacterBoundary()
+        let start = cursor
+        while cursor < queue.endIndex {
+            let ch = queue[cursor]
+            if Character.isLetterOrDigit(ch) || ch == "-" || ch == "_" || ch == ":" {
+                queue.formIndex(after: &cursor)
+            } else {
+                break
+            }
         }
-
-        return queue.substring(start, pos-start)
+        return String(queue[start..<cursor])
     }
 
     /**
@@ -748,12 +817,25 @@ open class TokenQueue {
      - returns: remained of queue.
      */
     open func remainder() -> String {
-        let remainder = queue.substring(pos, queue.count-pos)
-        pos = queue.count
-        return remainder
+        let rest: String
+        if cursor >= queue.endIndex {
+            rest = ""
+        } else if cursor.samePosition(in: queue) != nil {
+            rest = String(queue[cursor...])
+        } else {
+            rest = String(decoding: queue.utf8[cursor...], as: UTF8.self)
+        }
+        cursor = queue.endIndex
+        return rest
     }
 
     open func toString() -> String {
-        return queue.substring(pos)
+        if cursor >= queue.endIndex {
+            return ""
+        }
+        if cursor.samePosition(in: queue) != nil {
+            return String(queue[cursor...])
+        }
+        return String(decoding: queue.utf8[cursor...], as: UTF8.self)
     }
 }

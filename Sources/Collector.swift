@@ -24,6 +24,11 @@ open class Collector {
      - returns: list of matches; empty if none
      */
     public static func collect (_ eval: Evaluator, _ root: Element) throws -> Elements {
+        let context = SelectorEvalContext(queryRoot: root)
+        return try collect(eval, root, context: context)
+    }
+
+    internal static func collect(_ eval: Evaluator, _ root: Element, context: SelectorEvalContext?) throws -> Elements {
         if eval is Evaluator.AllElements {
             let elements = Elements()
             var stack: ContiguousArray<Element> = []
@@ -46,7 +51,7 @@ open class Collector {
            type(of: hasEval) == StructuralEvaluator.Has.self,
            !hasEval.searchesFollowingSiblings,
            isRootIndependent(hasEval.evaluator) {
-            return try collectHas(hasEval, root: root)
+            return try collectHas(hasEval, root: root, context: context)
         }
         let elements: Elements = Elements()
         if let andEval = eval as? CombiningEvaluator.And,
@@ -62,7 +67,7 @@ open class Collector {
                 for (idx, evaluator) in evaluators.enumerated() {
                     if idx == satisfiedIndex { continue }
                     // Preserve And.matches catch-and-continue behavior.
-                    if (try? evaluator.matches(root, el)) == false {
+                    if (try? evaluator.matches(root, el, context)) == false {
                         matchesAll = false
                         break
                     }
@@ -81,7 +86,7 @@ open class Collector {
         stack.reserveCapacity(root.childNodes.count + 1)
         stack.append(root)
         while let el = stack.popLast() {
-            let matched = try eval.matches(root, el)
+            let matched = try eval.matches(root, el, context)
             if matched {
                 elements.add(el)
             }
@@ -100,21 +105,60 @@ open class Collector {
     // Collect-once/mark-ancestors is valid only when the inner predicate does
     // not depend on the candidate :has root. Relative or structural selectors
     // must use Has.matches for each candidate instead.
-    private static func isRootIndependent(_ eval: Evaluator) -> Bool {
-        let type = type(of: eval)
-        if type == Evaluator.Tag.self || type == Evaluator.Id.self ||
-            type == Evaluator.Class.self || type == Evaluator.Attribute.self {
+    internal static func isRootIndependent(_ eval: Evaluator) -> Bool {
+        let dynamicType = type(of: eval)
+        if dynamicType == Evaluator.Tag.self ||
+            dynamicType == Evaluator.TagEndsWith.self ||
+            dynamicType == Evaluator.Id.self ||
+            dynamicType == Evaluator.Class.self ||
+            dynamicType == Evaluator.Attribute.self ||
+            dynamicType == Evaluator.AttributeStarting.self ||
+            dynamicType == Evaluator.AttributeWithValue.self ||
+            dynamicType == Evaluator.AttributeWithValueNot.self ||
+            dynamicType == Evaluator.AttributeWithValueStarting.self ||
+            dynamicType == Evaluator.AttributeWithValueEnding.self ||
+            dynamicType == Evaluator.AttributeWithValueContaining.self ||
+            dynamicType == Evaluator.AttributeWithValueMatching.self ||
+            dynamicType == Evaluator.AllElements.self ||
+            dynamicType == Evaluator.IsEmpty.self ||
+            dynamicType == Evaluator.IsOnlyChild.self ||
+            dynamicType == Evaluator.IsOnlyOfType.self ||
+            dynamicType == Evaluator.IsFirstOfType.self ||
+            dynamicType == Evaluator.IsLastOfType.self ||
+            dynamicType == Evaluator.IsNthChild.self ||
+            dynamicType == Evaluator.IsNthLastChild.self ||
+            dynamicType == Evaluator.IsNthOfType.self ||
+            dynamicType == Evaluator.IsNthLastOfType.self ||
+            dynamicType == Evaluator.IndexGreaterThan.self ||
+            dynamicType == Evaluator.IndexEquals.self ||
+            dynamicType == Evaluator.ContainsText.self ||
+            dynamicType == Evaluator.ContainsOwnText.self ||
+            dynamicType == Evaluator.ContainsData.self ||
+            dynamicType == Evaluator.Matches.self ||
+            dynamicType == Evaluator.MatchesOwn.self {
             return true
         }
+        if let notEval = eval as? StructuralEvaluator.Not, dynamicType == StructuralEvaluator.Not.self {
+            return isRootIndependent(notEval.evaluator)
+        }
+        if let hasEval = eval as? StructuralEvaluator.Has,
+           dynamicType == StructuralEvaluator.Has.self,
+           !hasEval.searchesFollowingSiblings {
+            return isRootIndependent(hasEval.evaluator)
+        }
         if let combined = eval as? CombiningEvaluator,
-           combined is CombiningEvaluator.And || combined is CombiningEvaluator.Or {
+           dynamicType == CombiningEvaluator.And.self || dynamicType == CombiningEvaluator.Or.self {
             return combined.evaluators.allSatisfy(isRootIndependent)
         }
         return false
     }
 
-    private static func collectHas(_ hasEval: StructuralEvaluator.Has, root: Element) throws -> Elements {
-        let matches = try collect(hasEval.evaluator, root)
+    private static func collectHas(
+        _ hasEval: StructuralEvaluator.Has,
+        root: Element,
+        context: SelectorEvalContext?
+    ) throws -> Elements {
+        let matches = try collect(hasEval.evaluator, root, context: context)
         if matches.isEmpty {
             return Elements()
         }
