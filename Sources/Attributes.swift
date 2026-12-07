@@ -107,13 +107,17 @@ open class Attributes: NSCopying {
         @inline(__always)
         didSet {
             if !isMaterializing { notifyMutationOwners() }
-            invalidateLowercasedKeysCache()
-            invalidateKeyIndex()
+            if !isUpdatingIndexesIncrementally {
+                invalidateLowercasedKeysCache()
+                invalidateKeyIndex()
+            }
         }
     }
     
     // Representation-only materialization must not invalidate DOM caches or source reuse.
     private var isMaterializing = false
+    // Suppresses full index invalidation during incremental O(1) index updates in putMaterialized.
+    private var isUpdatingIndexesIncrementally = false
 
     /// Set of lower‑cased UTF‑8 keys for fast O(1) ignore‑case look‑ups
     @usableFromInline
@@ -136,11 +140,17 @@ open class Attributes: NSCopying {
 
     @usableFromInline
     internal var pendingAttributes: [PendingAttribute]? = nil {
-        didSet { pendingNamesAreCanonical = false }
+        didSet {
+            pendingNamesAreCanonical = false
+            pendingKeyIndex = nil
+            pendingLowercasedKeyIndex = nil
+        }
     }
 
     // Validated once per deferred batch, never once per lookup or serialization.
     private var pendingNamesAreCanonical = false
+    private var pendingKeyIndex: [ByteSlice: Int]? = nil
+    private var pendingLowercasedKeyIndex: [ByteSlice: Int]? = nil
     
     @usableFromInline
     internal var pendingAttributesCount: Int = 0
@@ -148,6 +158,8 @@ open class Attributes: NSCopying {
     @usableFromInline
     internal weak var ownerNode: Node?
     internal var additionalOwnerNodes: [Weak<Node>]? = nil
+    internal var additionalOwnerNodeIndex: [ObjectIdentifier: Int]? = nil
+    internal var additionalOwnerCleanupThreshold: Int = 16
 
     // Retain the existing single-owner fast path for targeted internal invalidation.
     @usableFromInline
@@ -302,6 +314,8 @@ open class Attributes: NSCopying {
             keyIndexDirty = true
         }
         pendingAttributes?.removeAll(keepingCapacity: true)
+        pendingKeyIndex = nil
+        pendingLowercasedKeyIndex = nil
     }
 
     @inline(__always)
@@ -309,21 +323,29 @@ open class Attributes: NSCopying {
         let keySlice = attribute.keySlice
         let hasUppercase = Attributes.containsAsciiUppercase(keySlice)
         let normalizedKey = hasUppercase ? attribute.lowerKeySlice() : keySlice
-        if let ix = indexForKey(keySlice) {
+        let existingIndex = indexForKey(keySlice)
+        isUpdatingIndexesIncrementally = true
+        if let ix = existingIndex {
             attributes[ix] = attribute
-            if !keyIndexDirty, keyIndex != nil {
-                keyIndex?[keySlice] = ix
-            }
         } else {
+            let newIndex = attributes.count
             attributes.append(attribute)
             if !keyIndexDirty, keyIndex != nil {
-                keyIndex?[keySlice] = attributes.count - 1
+                keyIndex?[keySlice] = newIndex
+            }
+            if !lowercasedKeyIndexDirty, lowercasedKeyIndex != nil {
+                if lowercasedKeyIndex?[normalizedKey] == nil {
+                    lowercasedKeyIndex?[normalizedKey] = newIndex
+                }
+            }
+            if lowercasedKeysCache != nil {
+                lowercasedKeysCache?.insert(normalizedKey)
             }
         }
+        isUpdatingIndexesIncrementally = false
         if !hasUppercaseKeys && hasUppercase {
             hasUppercaseKeys = true
         }
-        invalidateLowercasedKeysCache()
         if equalsSlice(normalizedKey, UTF8Arrays.class_) {
             ownerElement?.markClassQueryIndexDirty()
         }
@@ -416,6 +438,25 @@ open class Attributes: NSCopying {
             return keyIndex?[key]
         }
         return attributes.firstIndex(where: { $0.keySlice == key })
+    }
+
+    /// O(1) identity membership check for attribute mutation notifications when the key did not change.
+    @inline(__always)
+    internal func containsAttributeIdentity(_ target: Attribute, keyChanged: Bool) -> Bool {
+        if !keyChanged {
+            if !Self.disableLowercasedKeyIndex, shouldBuildKeyIndex() {
+                ensureKeyIndex()
+            }
+            if !keyIndexDirty, let keyIndex {
+                guard let ix = keyIndex[target.keySlice] else {
+                    return false
+                }
+                if ix < attributes.count, attributes[ix] === target {
+                    return true
+                }
+            }
+        }
+        return attributes.contains { $0 === target }
     }
     
     /**
@@ -657,16 +698,23 @@ open class Attributes: NSCopying {
 
         var removedKeys: [[UInt8]] = []
         removedKeys.reserveCapacity(Swift.min(keys.count, attributes.count))
+        let removalSet: Set<ByteSlice>? = keys.count >= 8 ? Set(keys.map { ByteSlice.fromArray($0) }) : nil
         var writeIndex = 0
         let originalCount = attributes.count
         for readIndex in 0..<originalCount {
             let attr = attributes[readIndex]
-            var shouldRemove = false
-            for removalKey in keys {
-                if equalsSlice(attr.keySlice, removalKey) {
-                    shouldRemove = true
-                    break
+            let shouldRemove: Bool
+            if let removalSet {
+                shouldRemove = removalSet.contains(attr.keySlice)
+            } else {
+                var matched = false
+                for removalKey in keys {
+                    if equalsSlice(attr.keySlice, removalKey) {
+                        matched = true
+                        break
+                    }
                 }
+                shouldRemove = matched
             }
             if shouldRemove {
                 removedKeys.append(attr.getKeyUTF8())
@@ -686,15 +734,23 @@ open class Attributes: NSCopying {
         invalidateKeyIndex()
 
         if let ownerElement {
+            var dirtyClass = false
+            var dirtyId = false
             for key in removedKeys {
                 let normalizedKey = key.lowercased()
                 if normalizedKey == UTF8Arrays.class_ {
-                    ownerElement.markClassQueryIndexDirty()
+                    dirtyClass = true
                 }
                 if normalizedKey == SwiftSoup.Element.idString {
-                    ownerElement.markIdQueryIndexDirty()
+                    dirtyId = true
                 }
                 ownerElement.markAttributeValueQueryIndexDirty(for: key)
+            }
+            if dirtyClass {
+                ownerElement.markClassQueryIndexDirty()
+            }
+            if dirtyId {
+                ownerElement.markIdQueryIndexDirty()
             }
             ownerElement.markAttributeQueryIndexDirty()
         }
@@ -727,13 +783,21 @@ open class Attributes: NSCopying {
         }
 
         var writeIndex = 0
+        var needsOwnerNotification = false
         let originalCount = attributes.count
         for readIndex in 0..<originalCount {
             let attr = attributes[readIndex]
             attr.observeMutations(in: self)
             let decision = body(attr)
             if let newValue = decision.newValue {
-                _ = attr.setValue(value: newValue)
+                let attrType = type(of: attr)
+                if attrType == Attribute.self || attrType == BooleanAttribute.self {
+                    if attr.setValueForCompact(newValue, primaryOwner: self) {
+                        needsOwnerNotification = true
+                    }
+                } else {
+                    _ = attr.setValue(value: newValue)
+                }
                 if ownerElement != nil {
                     markDirty(for: attr.getKeyUTF8())
                 }
@@ -755,6 +819,7 @@ open class Attributes: NSCopying {
         if writeIndex < originalCount {
             attributes.removeLast(originalCount - writeIndex)
             didMutate = true
+            needsOwnerNotification = false
         }
 
         guard didMutate else { return }
@@ -762,6 +827,9 @@ open class Attributes: NSCopying {
         invalidateLowercasedKeysCache()
         if writeIndex < originalCount {
             invalidateKeyIndex()
+        }
+        if needsOwnerNotification {
+            notifyMutationOwners()
         }
 
         if let ownerElement {
@@ -953,9 +1021,9 @@ open class Attributes: NSCopying {
             pendingNamesAreCanonical = true
             return
         }
-        var seen = Set<ByteSlice>()
-        seen.reserveCapacity(pending.count)
-        for attr in pending {
+        var index: [ByteSlice: Int] = [:]
+        index.reserveCapacity(pending.count)
+        for (offset, attr) in pending.enumerated() {
             guard attr.canonicalNameMask() != nil else {
                 ensureMaterialized()
                 pendingNamesAreCanonical = true
@@ -963,13 +1031,48 @@ open class Attributes: NSCopying {
             }
             // Names are already validated; do not trim them a second time.
             let key = attr.nameBytes.map { ByteSlice.fromArray($0) } ?? attr.nameSlice!
-            guard seen.insert(key).inserted else {
+            guard index[key] == nil else {
                 ensureMaterialized()
                 pendingNamesAreCanonical = true
                 return
             }
+            index[key] = offset
         }
+        pendingKeyIndex = index
         pendingNamesAreCanonical = true
+    }
+
+    private func ensurePendingKeyIndex(_ pending: [PendingAttribute]) -> [ByteSlice: Int] {
+        if let pendingKeyIndex {
+            return pendingKeyIndex
+        }
+        var index: [ByteSlice: Int] = [:]
+        index.reserveCapacity(pending.count)
+        for (offset, attr) in pending.enumerated() {
+            let key = attr.nameBytes.map { ByteSlice.fromArray($0) } ?? attr.nameSlice!
+            if index[key] == nil {
+                index[key] = offset
+            }
+        }
+        pendingKeyIndex = index
+        return index
+    }
+
+    private func ensurePendingLowercasedKeyIndex(_ pending: [PendingAttribute]) -> [ByteSlice: Int] {
+        if let pendingLowercasedKeyIndex {
+            return pendingLowercasedKeyIndex
+        }
+        var index: [ByteSlice: Int] = [:]
+        index.reserveCapacity(pending.count)
+        for (offset, attr) in pending.enumerated() {
+            let raw = attr.nameBytes.map { ByteSlice.fromArray($0) } ?? attr.nameSlice!
+            let lower = Attributes.containsAsciiUppercase(raw) ? raw.lowercased() : raw
+            if index[lower] == nil {
+                index[lower] = offset
+            }
+        }
+        pendingLowercasedKeyIndex = index
+        return index
     }
 
     @inline(__always)
@@ -977,6 +1080,13 @@ open class Attributes: NSCopying {
     internal func pendingAttributeCaseSensitive(_ key: [UInt8]) -> PendingAttribute? {
         ensureCanonicalPendingNames()
         guard !key.isEmpty, attributes.isEmpty, let pending = pendingAttributes else { return nil }
+        if pending.count > 16 {
+            let index = ensurePendingKeyIndex(pending)
+            if let offset = index[ByteSlice.fromArray(key)] {
+                return pending[offset]
+            }
+            return nil
+        }
         for attr in pending {
             if let nameBytes = attr.nameBytes {
                 if nameBytes == key { return attr }
@@ -992,6 +1102,36 @@ open class Attributes: NSCopying {
     internal func pendingAttributeIgnoreCase<T: Collection>(_ key: T) -> PendingAttribute? where T.Element == UInt8 {
         ensureCanonicalPendingNames()
         guard !key.isEmpty, attributes.isEmpty, let pending = pendingAttributes else { return nil }
+        if pending.count > 16 {
+            let lowerQuery: ByteSlice
+            if let keyArray = key as? [UInt8] {
+                if Attributes.containsAsciiUppercase(keyArray) {
+                    var lowered: [UInt8] = []
+                    lowered.reserveCapacity(keyArray.count)
+                    for b in keyArray { lowered.append(Self.asciiLowercase(b)) }
+                    lowerQuery = ByteSlice.fromArray(lowered)
+                } else {
+                    lowerQuery = ByteSlice.fromArray(keyArray)
+                }
+            } else {
+                var lowered: [UInt8] = []
+                lowered.reserveCapacity(key.count)
+                for b in key { lowered.append(Self.asciiLowercase(b)) }
+                lowerQuery = ByteSlice.fromArray(lowered)
+            }
+            if !hasUppercaseKeys {
+                let index = ensurePendingKeyIndex(pending)
+                if let offset = index[lowerQuery] {
+                    return pending[offset]
+                }
+                return nil
+            }
+            let index = ensurePendingLowercasedKeyIndex(pending)
+            if let offset = index[lowerQuery] {
+                return pending[offset]
+            }
+            return nil
+        }
         for attr in pending {
             if let nameBytes = attr.nameBytes {
                 if equalsIgnoreCase(nameBytes, key) { return attr }
@@ -1154,9 +1294,38 @@ open class Attributes: NSCopying {
         ensureMaterialized()
         guard let incoming = incoming else { return }
         incoming.ensureMaterialized()
+        if !incoming.attributes.isEmpty {
+            attributes.reserveCapacity(attributes.count + incoming.attributes.count)
+        }
         for attr in incoming.attributes {
             attr.observeMutations(in: incoming)
             put(attribute: attr)
+        }
+    }
+
+    /// Merges attributes from `incoming` whose keys are not already present
+    /// (case-insensitively) in `self`, in O(N + M) time.
+    internal func addAllIfAbsentIgnoreCase(incoming: Attributes) {
+        ensureMaterialized()
+        incoming.ensureMaterialized()
+        guard !incoming.attributes.isEmpty else { return }
+        attributes.reserveCapacity(attributes.count + incoming.attributes.count)
+        if !Self.disableLowercasedKeyIndex, attributes.count + incoming.attributes.count >= Self.keyIndexThreshold {
+            ensureKeyIndex()
+            ensureLowercasedKeyIndex()
+        }
+        for attr in incoming.attributes {
+            let lowerKey = attr.lowerKeySlice()
+            if !Self.disableLowercasedKeyIndex, !lowercasedKeyIndexDirty, let lowercasedKeyIndex {
+                if lowercasedKeyIndex[lowerKey] != nil { continue }
+            } else if hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
+                continue
+            }
+            putMaterialized(attr)
+            attr.observeMutations(in: self)
+            if !Self.disableLowercasedKeyIndex, lowercasedKeyIndex == nil, shouldBuildKeyIndex() {
+                ensureLowercasedKeyIndex()
+            }
         }
     }
     
@@ -1315,10 +1484,39 @@ open class Attributes: NSCopying {
      - returns: if both sets of attributes have the same content
      */
     @inline(__always)
+    private func pendingValuesEqual(_ lhs: PendingAttrValue, _ rhs: PendingAttrValue) -> Bool {
+        if let lhsSlice = pendingValueSlice(lhs), let rhsSlice = pendingValueSlice(rhs) {
+            return lhsSlice == rhsSlice
+        }
+        return materializePendingValue(lhs) == materializePendingValue(rhs)
+    }
+
+    @inline(__always)
     open func equals(o: AnyObject?) -> Bool {
         if(o == nil) {return false}
         if (self === o.self) {return true}
         guard let that = o as? Attributes else {return false}
+        if attributes.isEmpty && that.attributes.isEmpty {
+            if pendingAttributesCount == 0 && that.pendingAttributesCount == 0 {
+                return true
+            }
+            ensureCanonicalPendingNames()
+            that.ensureCanonicalPendingNames()
+            if attributes.isEmpty && that.attributes.isEmpty {
+                let lhsPending = pendingAttributes ?? []
+                let rhsPending = that.pendingAttributes ?? []
+                guard lhsPending.count == rhsPending.count else { return false }
+                for index in lhsPending.indices {
+                    if !lhsPending[index].hasSameName(as: rhsPending[index]) {
+                        return false
+                    }
+                    if !pendingValuesEqual(lhsPending[index].value, rhsPending[index].value) {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
         ensureMaterialized()
         that.ensureMaterialized()
         return (attributes == that.attributes)
@@ -1330,7 +1528,7 @@ open class Attributes: NSCopying {
         guard hasUppercaseKeys else { return }
         for attribute in attributes {
             // Notify shared owners, preserving normalization's storage-only behavior.
-            attribute.setNormalizedKey(attribute.lowerKeySlice())
+            attribute.setNormalizedKey(attribute.lowerKeySlice(), skippingOwner: self)
         }
         hasUppercaseKeys = false
         invalidateLowercasedKeysCache()
