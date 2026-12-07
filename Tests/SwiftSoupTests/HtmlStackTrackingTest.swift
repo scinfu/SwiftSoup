@@ -62,7 +62,7 @@ final class HtmlStackTrackingTest: XCTestCase {
     }
 
     func testDeepTablesAndClosedParagraphsKeepTheirShape() throws {
-        let depth = 3_000
+        let depth = 120
         let tables = try SwiftSoup.parse(String(repeating: "<table><tr><td>", count: depth))
         let tableNodes = try tables.select("table").array()
         let cells = try tables.select("td").array()
@@ -87,7 +87,7 @@ final class HtmlStackTrackingTest: XCTestCase {
         guard environment["SWIFTSOUP_STACK_PROFILE"] == "1" else {
             throw XCTSkip("Set SWIFTSOUP_STACK_PROFILE=1 to measure parsing of deeply nested tables and paragraphs")
         }
-        let depth = max(1, Int(environment["SWIFTSOUP_STACK_PROFILE_DEPTH"] ?? "5000") ?? 5000)
+        let depth = max(1, Int(environment["SWIFTSOUP_STACK_PROFILE_DEPTH"] ?? "120") ?? 120)
         let iterations = max(1, Int(environment["SWIFTSOUP_STACK_PROFILE_ITERATIONS"] ?? "5") ?? 5)
         let workloads = [
             ("tables", String(repeating: "<table><tr><td>", count: depth)),

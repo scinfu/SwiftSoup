@@ -38,9 +38,9 @@ final class HtmlScopeRegressionTest: XCTestCase {
         let html = Element(try Tag.valueOf("html"), "")
         let p = Element(try Tag.valueOf("p"), "")
         let boundary = Element(try Tag.valueOf("i"), "")
-        builder.push(html)
-        builder.push(p)
-        builder.push(boundary)
+        try builder.push(html)
+        try builder.push(p)
+        try builder.push(boundary)
         XCTAssertTrue(try builder.inButtonScope("p"))
         try boundary.tagName("button")
         XCTAssertFalse(try builder.inButtonScope("p"))
@@ -69,14 +69,14 @@ final class HtmlScopeRegressionTest: XCTestCase {
                                    try builder.inScope(Array("p".utf8), ParsingStrings(["button"])),
                                    boundary, file: file, line: line)
                 }
-                builder.push(try element("html"))
-                builder.push(try element("p"))
+                try builder.push(try element("html"))
+                try builder.push(try element("p"))
                 let scopeBoundary = try element(boundary)
-                builder.push(scopeBoundary)
+                try builder.push(scopeBoundary)
                 try check()
                 let ordinary = try element("span")
-                builder.push(ordinary)
-                builder.push(try element("p"))
+                try builder.push(ordinary)
+                try builder.push(try element("p"))
                 try check()
                 builder.pop()
                 try check()
@@ -84,15 +84,15 @@ final class HtmlScopeRegressionTest: XCTestCase {
                 // that state until the canonical rebuild is actually needed.
                 builder.removeFromStack(ordinary)
                 let closing = try element("i")
-                builder.push(closing)
+                try builder.push(closing)
                 builder.popStackToClose(closing.nodeNameUTF8())
                 try check()
-                builder.push(try element("x-custom"))
+                try builder.push(try element("x-custom"))
                 try check()
                 builder.pop()
                 builder.popStackToClose(scopeBoundary.nodeNameUTF8())
                 try check()
-                builder.push(try element("table"))
+                try builder.push(try element("table"))
                 builder.clearStackToTableContext() // no-op clear
                 try check()
                 builder.clearStackToTableContext()
@@ -133,7 +133,7 @@ final class HtmlScopeRegressionTest: XCTestCase {
     }
 
     func testDeepTreeParentLinksRatherThanSourceSerialization() throws {
-        let depth = 128
+        let depth = 120
         for sourceRanges in [false, true] {
             let tables = try parse(String(repeating: "<table><tr><td>", count: depth), sourceRanges: sourceRanges)
             let tableNodes = try tables.select("table").array()

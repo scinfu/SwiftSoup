@@ -722,10 +722,10 @@ open class Element: Node {
     
     @inline(__always)
     private static func accumulateParents(_ el: Element, _ parents: Elements) {
-        let parent: Element? = el.parent()
-        if (parent != nil && !(parent!.tagNameUTF8() == Element.rootString)) {
-            parents.add(parent!)
-            accumulateParents(parent!, parents)
+        var current = el.parent()
+        while let parent = current, parent.tagNameUTF8() != Element.rootString {
+            parents.add(parent)
+            current = parent.parent()
         }
     }
     
@@ -1107,7 +1107,7 @@ open class Element: Node {
     /**
      Wrap the supplied HTML around this element.
      
-     - parameter html: HTML to wrap around this element, e.g. `<div class="head"></div>`. Can be arbitrarily deep.
+     - parameter html: HTML to wrap around this element, e.g. `<div class="head"></div>`. The parsed fragment is subject to the parser's nesting limits.
      - returns: this element, for chaining.
      */
     @discardableResult
@@ -1129,65 +1129,91 @@ open class Element: Node {
      - returns: the CSS Path that can be used to retrieve the element in a selector.
      */
     public func cssSelector() throws -> String {
-        let elementId = id()
-        if !elementId.isEmpty {
-            var root = self
-            while let parent = root.parent() { root = parent }
-            if root.isIdQueryIndexDirty || root.normalizedIdIndex == nil {
-                root.rebuildQueryIndexesForAllIds()
-                root.isIdQueryIndexDirty = false
-            }
-            let key = ByteSlice.fromArray(elementId.utf8Array)
-            if let indexedMatches = root.normalizedIdIndex?[key] {
-                var onlyMatch: Element?
-                var isUnique = true
-                for weakMatch in indexedMatches {
-                    guard let match = weakMatch.value else { continue }
-                    if onlyMatch == nil {
-                        onlyMatch = match
-                    } else {
-                        isUnique = false
+        var segments: [String] = []
+        var cachedRoot: Element?
+        var current: Element = self
+        while true {
+            let elementId = current.id()
+            if !elementId.isEmpty {
+                let root: Element
+                if let cachedRoot {
+                    root = cachedRoot
+                } else {
+                    var top = current
+                    while let parent = top.parent() { top = parent }
+                    cachedRoot = top
+                    root = top
+                }
+                if root.isIdQueryIndexDirty || root.normalizedIdIndex == nil {
+                    root.rebuildQueryIndexesForAllIds()
+                    root.isIdQueryIndexDirty = false
+                }
+                let key = ByteSlice.fromArray(elementId.utf8Array)
+                if let indexedMatches = root.normalizedIdIndex?[key] {
+                    var onlyMatch: Element?
+                    var isUnique = true
+                    for weakMatch in indexedMatches {
+                        guard let match = weakMatch.value else { continue }
+                        if onlyMatch == nil {
+                            onlyMatch = match
+                        } else {
+                            isUnique = false
+                            break
+                        }
+                    }
+                    if isUnique, onlyMatch === current {
+                        let idSelector = "#" + Element.cssEscapeIdentifier(elementId)
+                        if segments.isEmpty { return idSelector }
+                        segments.append(idSelector)
                         break
                     }
                 }
-                if isUnique, onlyMatch === self {
-                    return "#" + Element.cssEscapeIdentifier(elementId)
-                }
             }
-        }
-        
-        // Escape each name while retaining ns|tag syntax for namespaces.
-        // A literal dot in a tag must not become a class selector.
-        let tagName = self.tagName()
-        let nameParts = tagName.components(separatedBy: ":")
-        var selector = nameParts.allSatisfy { !$0.isEmpty }
-            ? nameParts.map(Element.cssEscapeIdentifier).joined(separator: "|")
-            : Element.cssEscapeIdentifier(tagName)
-        let cl = try classNames()
-        let classes: String = cl.map(Element.cssEscapeIdentifier).joined(separator: ".")
-        if !classes.isEmpty {
-            selector.append(".")
-            selector.append(classes)
-        }
-        
-        let container = parent()
-        guard let parent = container, !(parent is Document) else {
-            let scope = container ?? self
-            if try scope.select(selector).count > 1 {
-                // A detached or XML root may have the same tag as a descendant.
-                if scope === self { return ":root" }
-                // XML fragments can have more than one top-level element.
-                let index = try elementSiblingIndex()
-                return index == 0 ? ":root" : ":root ~ *:eq(\(index))"
-            }
-            return selector
-        }
 
-        selector = " > " + selector
-        if try parent.select(selector).count > 1 {
-            selector.append(":nth-child(\(try elementSiblingIndex() + 1))")
+            // Escape each name while retaining ns|tag syntax for namespaces.
+            // A literal dot in a tag must not become a class selector.
+            let tagName = current.tagName()
+            let nameParts = tagName.components(separatedBy: ":")
+            var selector = nameParts.allSatisfy { !$0.isEmpty }
+                ? nameParts.map(Element.cssEscapeIdentifier).joined(separator: "|")
+                : Element.cssEscapeIdentifier(tagName)
+            let cl = try current.classNames()
+            let classes: String = cl.map(Element.cssEscapeIdentifier).joined(separator: ".")
+            if !classes.isEmpty {
+                selector.append(".")
+                selector.append(classes)
+            }
+
+            let container = current.parent()
+            guard let parent = container, !(parent is Document) else {
+                let scope = container ?? current
+                if try scope.select(selector).count > 1 {
+                    // A detached or XML root may have the same tag as a descendant.
+                    if scope === current {
+                        if segments.isEmpty { return ":root" }
+                        segments.append(":root")
+                        break
+                    }
+                    // XML fragments can have more than one top-level element.
+                    let index = try current.elementSiblingIndex()
+                    let rootSelector = index == 0 ? ":root" : ":root ~ *:eq(\(index))"
+                    if segments.isEmpty { return rootSelector }
+                    segments.append(rootSelector)
+                    break
+                }
+                if segments.isEmpty { return selector }
+                segments.append(selector)
+                break
+            }
+
+            selector = " > " + selector
+            if try parent.select(selector).count > 1 {
+                selector.append(":nth-child(\(try current.elementSiblingIndex() + 1))")
+            }
+            segments.append(selector)
+            current = parent
         }
-        return try parent.cssSelector() + selector
+        return segments.reversed().joined()
     }
 
     private static func cssEscapeIdentifier(_ identifier: String) -> String {
@@ -2282,18 +2308,27 @@ open class Element: Node {
      - returns: true if element has non-blank text content.
      */
     public func hasText() -> Bool {
-        for child: Node in childNodes {
-            if let textNode = (child as? TextNode) {
-                if (!textNode.isBlank()) {
-                    return true
-                }
-            } else if let el = (child as? Element) {
-                if (el.hasText()) {
-                    return true
+        var pending: [ArraySlice<Node>]? = nil
+        var slice = childNodes[...]
+        while true {
+            while let current = slice.first {
+                slice.removeFirst()
+                if let textNode = current as? TextNode {
+                    if !textNode.isBlank() {
+                        return true
+                    }
+                } else if let el = current as? Element, !el.childNodes.isEmpty {
+                    if !slice.isEmpty {
+                        if pending == nil { pending = [slice] } else { pending!.append(slice) }
+                    }
+                    slice = el.childNodes[...]
                 }
             }
+            guard let next = pending?.popLast() else {
+                return false
+            }
+            slice = next
         }
-        return false
     }
     
     /**
@@ -2736,7 +2771,7 @@ open class Element: Node {
     }
     
     /**
-     * Set this element's inner HTML. Clears the existing HTML first.
+     * Set this element's inner HTML. The fragment is parsed before existing children are replaced.
      * - parameter html: HTML to parse and set into this element
      * - returns: this element
      * - seealso: ``append(_:)``
@@ -2744,8 +2779,9 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     public func html(_ html: String) throws -> Element {
+        let nodes = try Parser.parseMutationFragment(html.utf8Array, self, getBaseUriUTF8())
         empty()
-        try append(html)
+        try addChildren(nodes)
         return self
     }
     

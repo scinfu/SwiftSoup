@@ -50,6 +50,10 @@ public class XmlTreeBuilder: TreeBuilder {
         doc.outputSettings().syntax(syntax: OutputSettings.Syntax.xml)
         doc.parsedAsXml = true
     }
+
+    override func parsedOpenElementCount() -> Int {
+        stack.count - (stack.first === doc ? 1 : 0)
+    }
     
     override public func process(_ token: Token) throws -> Bool {
         // start tag, end tag, doctype, comment, character, eof
@@ -97,6 +101,9 @@ public class XmlTreeBuilder: TreeBuilder {
         let tag: Tag = try startTag.resolveTag(settings, isSelfClosing: startTag.isSelfClosing())
         // todo: wonder if for xml parsing, should treat all tags as unknown? because it's not html.
         let skipChildReserve = startTag.isSelfClosing() || isBulkBuilding
+        if !startTag.isSelfClosing() {
+            try ensureCanOpenElement()
+        }
         let el: Element
         if let attributes = startTag._attributes {
             el = try Element(tag, baseUri, settings.normalizeAttributes(attributes), skipChildReserve: skipChildReserve)
@@ -119,7 +126,7 @@ public class XmlTreeBuilder: TreeBuilder {
         }
         return el
     }
-    
+
     func insert(_ commentToken: Token.Comment)throws {
         let comment: Comment = Comment(slice: commentToken.takeDataSlice(), baseUri)
         var insert: Node = comment

@@ -280,9 +280,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 } else if TagSets.baseEtc3.containsCaseInsensitive(startTag) {
                     tb.error(self)
                     let head: Element = tb.getHeadElement()!
-                    tb.push(head)
+                    try tb.push(head)
+                    defer { tb.removeFromStack(head) }
                     try tb.process(t, .InHead)
-                    tb.removeFromStack(head)
                 } else if startTag.normalNameEquals(UTF8Arrays.head) {
                     tb.error(self)
                     return false
@@ -552,7 +552,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     }
                     try reconstructFormattingIfNeeded()
                     let a = try tb.insert(startTag)
-                    tb.pushActiveFormattingElements(a)
+                    try tb.pushActiveFormattingElements(a)
                 case .span:
                     // same as final else, but short circuits lots of checks
                     try reconstructFormattingIfNeeded()
@@ -598,7 +598,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 case .em, .strong, .b, .i, .small:
                     try reconstructFormattingIfNeeded()
                     let el: Element = try tb.insert(startTag)
-                    tb.pushActiveFormattingElements(el)
+                    try tb.pushActiveFormattingElements(el)
                 case .dd, .dt:
                     tb.framesetOk(false)
                     var didCloseDdDt = false
@@ -658,7 +658,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 case .applet, .marquee, .object:
                     try reconstructFormattingIfNeeded()
                     try tb.insert(startTag)
-                    tb.insertMarkerToFormattingElements()
+                    try tb.insertMarkerToFormattingElements()
                     tb.framesetOk(false)
                 case .embed:
                     try tb.insertEmpty(startTag)
@@ -815,7 +815,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if Constants.Formatters.containsTagId(tagId) {
                             try reconstructFormattingIfNeeded()
                             let el: Element = try tb.insert(startTag)
-                            tb.pushActiveFormattingElements(el)
+                            try tb.pushActiveFormattingElements(el)
                             return true
                         }
                         if Constants.InBodyStartEmptyFormatters.containsTagId(tagId) {
@@ -857,7 +857,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if Constants.InBodyStartApplets.containsTagId(tagId) {
                             try reconstructFormattingIfNeeded()
                             try tb.insert(startTag)
-                            tb.insertMarkerToFormattingElements()
+                            try tb.insertMarkerToFormattingElements()
                             tb.framesetOk(false)
                             return true
                         }
@@ -910,7 +910,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         } else if Constants.Formatters.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
                             let el: Element = try tb.insert(startTag)
-                            tb.pushActiveFormattingElements(el)
+                            try tb.pushActiveFormattingElements(el)
                         } else if Constants.InBodyStartEmptyFormatters.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
                             try tb.insertEmpty(startTag)
@@ -990,7 +990,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         } else if Constants.InBodyStartApplets.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
                             try tb.insert(startTag)
-                            tb.insertMarkerToFormattingElements()
+                            try tb.insertMarkerToFormattingElements()
                             tb.framesetOk(false)
                         } else if Constants.InBodyStartMedia.contains(nameSlice) {
                             try tb.insertEmpty(startTag)
@@ -1454,9 +1454,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 tb.error(self)
                 var processed: Bool
                 if let cur = tb.currentElement(), TagSets.table.contains(cur.nodeNameUTF8()) {
-                    tb.setFosterInserts(true)
-                    processed = try tb.process(t, .InBody)
-                    tb.setFosterInserts(false)
+                    processed = try tb.withFosterInserts(true) {
+                        try tb.process(t, .InBody)
+                    }
                 } else {
                     processed = try tb.process(t, .InBody)
                 }
@@ -1493,7 +1493,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         return try tb.process(t)
                     case .caption:
                         tb.clearStackToTableContext()
-                        tb.insertMarkerToFormattingElements()
+                        try tb.insertMarkerToFormattingElements()
                         try tb.insert(startTag)
                         tb.transition(.InCaption)
                         return true
@@ -1537,7 +1537,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 if let name = startTag.normalName() {
                     if name == UTF8Arrays.caption {
                         tb.clearStackToTableContext()
-                        tb.insertMarkerToFormattingElements()
+                        try tb.insertMarkerToFormattingElements()
                         try tb.insert(startTag)
                         tb.transition(.InCaption)
                     } else if name == UTF8Arrays.colgroup {
@@ -1661,9 +1661,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                                 // InTable anything else section:
                                 tb.error(self)
                                 if inTable {
-                                    tb.setFosterInserts(true)
-                                    try tb.process(tempChar.data(slice), .InBody)
-                                    tb.setFosterInserts(false)
+                                    _ = try tb.withFosterInserts(true) {
+                                        try tb.process(tempChar.data(slice), .InBody)
+                                    }
                                 } else {
                                     try tb.process(tempChar.data(slice), .InBody)
                                 }
@@ -1675,9 +1675,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                                 // InTable anything else section:
                                 tb.error(self)
                                 if inTable {
-                                    tb.setFosterInserts(true)
-                                    try tb.process(tempChar.data(bytes), .InBody)
-                                    tb.setFosterInserts(false)
+                                    _ = try tb.withFosterInserts(true) {
+                                        try tb.process(tempChar.data(bytes), .InBody)
+                                    }
                                 } else {
                                     try tb.process(tempChar.data(bytes), .InBody)
                                 }
@@ -1954,7 +1954,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         tb.clearStackToTableRowContext()
                         try tb.insert(startTag)
                         tb.transition(.InCell)
-                        tb.insertMarkerToFormattingElements()
+                        try tb.insertMarkerToFormattingElements()
                         return true
                     case .caption, .col, .colgroup, .tbody, .tfoot, .thead, .tr:
                         return try handleMissingTr(t, tb)
@@ -1967,7 +1967,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     tb.clearStackToTableRowContext()
                     try tb.insert(startTag)
                     tb.transition(.InCell)
-                    tb.insertMarkerToFormattingElements()
+                    try tb.insertMarkerToFormattingElements()
                 } else if let name = name, TagSets.tableMix5.contains(name) {
                     return try handleMissingTr(t, tb)
                 } else {

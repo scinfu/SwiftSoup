@@ -234,17 +234,35 @@ open class Document: Element {
 
     // fast method to get first by tag name, used for html, head, body finders
     private func findFirstElementByTagName(_ tag: [UInt8], _ node: Node) -> Element? {
-        if (node.nodeNameUTF8() == tag) {
+        if node.nodeNameUTF8() == tag {
             return node as? Element
-        } else {
-            for child: Node in node.childNodes {
-                let found: Element? = findFirstElementByTagName(tag, child)
-                if (found != nil) {
-                    return found
+        }
+        var pending: [ArraySlice<Node>]? = nil
+        var slice = node.childNodes[...]
+        while true {
+            while let current = slice.first {
+                slice.removeFirst()
+                if current.nodeNameUTF8() == tag {
+                    // Preserve the recursive implementation: a matching non-element
+                    // node ends this branch instead of searching its children.
+                    if let element = current as? Element {
+                        return element
+                    }
+                    continue
+                }
+                let children = current.childNodes
+                if !children.isEmpty {
+                    if !slice.isEmpty {
+                        if pending == nil { pending = [slice] } else { pending!.append(slice) }
+                    }
+                    slice = children[...]
                 }
             }
+            guard let next = pending?.popLast() else {
+                return nil
+            }
+            slice = next
         }
-        return nil
     }
 
     @inline(__always)
