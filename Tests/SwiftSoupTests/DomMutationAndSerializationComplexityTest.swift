@@ -174,4 +174,73 @@ final class DomMutationAndSerializationComplexityTest: XCTestCase {
         XCTAssertTrue(text.hasSuffix("end"))
         XCTAssertLessThan(elapsed, 10, "Document.normalise took \(elapsed) s")
     }
+
+    func testWrapRemainderDeepHtmlAndCachedDocumentBodyAndMaxPaddingAreLinear() throws {
+        // 1. Node.wrap with many remainder siblings
+        let doc = try SwiftSoup.parse("<div><span>target</span></div>")
+        let target = try XCTUnwrap(doc.select("span").first())
+        let wrapHtml = "<section></section>" + String(repeating: "<div></div>", count: 3_000)
+
+        // 2. Document.body() repeated lookup with large <head>
+        let headHeavy = try SwiftSoup.parse(
+            "<html><head>" + String(repeating: "<meta name='a'>", count: 4_000) + "</head><body><p>ok</p></body></html>"
+        )
+
+        // 3. Deep pretty-print indentation is capped by maxPaddingWidth (30 by default)
+        let depth = 1_500
+        let deepDoc = Document("")
+        let tag = try Tag.valueOf("div")
+        let deepLeaf = Element(tag, "")
+        try deepLeaf.appendText("x")
+        var current = deepLeaf
+        for _ in 1..<depth {
+            let parent = Element(tag, "")
+            try parent.appendChild(current)
+            current = parent
+        }
+        try deepDoc.appendChild(current)
+
+        // 4. Batch addChildren of non-leaf nodes into deep container + Element.html()
+        var nonLeaves: [Node] = []
+        nonLeaves.reserveCapacity(1_000)
+        for i in 0..<1_000 {
+            let p = Element(try Tag.valueOf("p"), "")
+            try p.appendText("\(i)")
+            nonLeaves.append(p)
+        }
+
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        try target.wrap(wrapHtml)
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        var foundBodyCount = 0
+        var foundHeadCount = 0
+        for _ in 0..<1_000 {
+            if headHeavy.body() != nil { foundBodyCount += 1 }
+            if headHeavy.head() != nil { foundHeadCount += 1 }
+        }
+        let t2 = DispatchTime.now().uptimeNanoseconds
+        try deepLeaf.addChildren(nonLeaves)
+        let t3 = DispatchTime.now().uptimeNanoseconds
+        let innerHtml = try deepLeaf.html()
+        let t4 = DispatchTime.now().uptimeNanoseconds
+        let prettyDeep = try deepDoc.outerHtml()
+        let t5 = DispatchTime.now().uptimeNanoseconds
+        let elapsed = Double(t5 - t0) / 1_000_000_000
+        let breakdown = String(
+            format: "wrap=%.3fs body=%.3fs addChildren=%.3fs html=%.3fs outerHtml=%.3fs",
+            Double(t1 - t0) / 1e9,
+            Double(t2 - t1) / 1e9,
+            Double(t3 - t2) / 1e9,
+            Double(t4 - t3) / 1e9,
+            Double(t5 - t4) / 1e9
+        )
+
+        XCTAssertEqual(foundBodyCount, 1_000)
+        XCTAssertEqual(foundHeadCount, 1_000)
+        XCTAssertEqual(try doc.select("section > div").size(), 3_000)
+        XCTAssertTrue(innerHtml.hasPrefix("x"))
+        // With maxPaddingWidth = 30, 1,500-deep pretty HTML stays O(D) (~100 KB), not O(D^2) (~2.2 MB).
+        XCTAssertLessThan(prettyDeep.utf8.count, 400_000)
+        XCTAssertLessThan(elapsed, 10, "Round-2 DOM/serialization checks took \(elapsed) s (\(breakdown))")
+    }
 }

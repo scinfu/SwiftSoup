@@ -2765,8 +2765,8 @@ open class Element: Node {
     public func html() throws -> String {
         let accum = StringBuilder.acquire(estimatedOuterHtmlCapacity())
         defer { StringBuilder.release(accum) }
-        try html2(accum)
         let out = getOutputSettings()
+        try html2(accum, out)
         if out.prettyPrint() {
             return String(decoding: accum.buffer.trim(), as: UTF8.self)
         }
@@ -2782,8 +2782,9 @@ open class Element: Node {
     public func htmlUTF8() throws -> [UInt8] {
         let accum = StringBuilder.acquire(estimatedOuterHtmlCapacity())
         defer { StringBuilder.release(accum) }
-        try html2(accum)
-        return Array(getOutputSettings().prettyPrint() ? accum.buffer.trim() : accum.buffer)
+        let out = getOutputSettings()
+        try html2(accum, out)
+        return Array(out.prettyPrint() ? accum.buffer.trim() : accum.buffer)
     }
 
     // MARK: - Advanced serialization performance tuning
@@ -2805,16 +2806,17 @@ open class Element: Node {
     }
     
     @inline(__always)
-    private func html2(_ accum: StringBuilder) throws {
+    private func html2(_ accum: StringBuilder, _ out: OutputSettings) throws {
         for node in childNodes {
-            try node.outerHtml(accum)
+            try node.outerHtmlFast(accum, 0, out, allowRawSource: true)
         }
     }
     
     @inline(__always)
     open override func html(_ appendable: StringBuilder) throws -> StringBuilder {
+        let out = getOutputSettings()
         for node in childNodes {
-            try node.outerHtml(appendable)
+            try node.outerHtmlFast(appendable, 0, out, allowRawSource: true)
         }
         return appendable
     }
@@ -2918,6 +2920,9 @@ internal extension Element {
                 el.isAttributeQueryIndexDirty = true
                 el.isAttributeValueQueryIndexDirty = true
                 el.invalidateSelectorResultCache()
+                if let document = el as? Document {
+                    document.invalidateShellElementCache()
+                }
             }
             current = node.parentNode
         }
@@ -3006,6 +3011,9 @@ internal extension Element {
             if let el = node as? Element {
                 el.isAttributeValueQueryIndexDirty = true
                 el.invalidateSelectorResultCache()
+                if let document = el as? Document {
+                    document.invalidateShellElementCache()
+                }
             }
             current = node.parentNode
         }

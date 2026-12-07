@@ -775,13 +775,9 @@ open class Node: Equatable, Hashable {
         wrapChildren = wrapChildren.filter { $0 != wrap}
         try deepest.addChildren(self)
         
-        // remainder (unbalanced wrap, like <div></div><p></p> -- The <p> is remainder
+        // remainder (unbalanced wrap, like <div></div><p></p> -- The <p> is remainder)
         if !wrapChildren.isEmpty {
-            for i in  0..<wrapChildren.count {
-                let remainder: Node = wrapChildren[i]
-                try remainder.parentNode?.removeChild(remainder)
-                try wrap.appendChild(remainder)
-            }
+            try wrap.addChildren(wrapChildren)
         }
         return self
     }
@@ -819,7 +815,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     private func getDeepChild(el: Element) -> Element {
         var current = el
-        while let first = current.children().first() {
+        while let first = current.childNodes.first(where: { $0 is Element }) as? Element {
             current = first
         }
         return current
@@ -978,10 +974,23 @@ open class Node: Equatable, Hashable {
                 if child.siblingIndex < minIndex {
                     minIndex = child.siblingIndex
                 }
-                if child is Element {
+                if let childEl = child as? Element {
                     hadElement = true
+                    let prevSuppress = childEl.suppressQueryIndexDirty
+                    childEl.suppressQueryIndexDirty = true
+                    childEl.parentNode = nil
+                    childEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.isTagQueryIndexDirty = true
+                        childEl.isClassQueryIndexDirty = true
+                        childEl.isIdQueryIndexDirty = true
+                        childEl.isAttributeQueryIndexDirty = true
+                        childEl.isAttributeValueQueryIndexDirty = true
+                        childEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    child.parentNode = nil
                 }
-                child.parentNode = nil
             }
             guard !removedIds.isEmpty else { continue }
             var writeIdx = minIndex
@@ -1008,16 +1017,36 @@ open class Node: Equatable, Hashable {
     public func addChildren(_ children: [Node]) throws {
         guard !children.isEmpty else { return }
         // Validate the whole batch before detaching any input from its current tree.
-        for child in children { try validateChildInsertion(child) }
+        try validateChildInsertionBatch(children)
         if canBatchReparent(children) {
             batchDetachFromCurrentParents(children)
             let startIndex = childNodes.count
             childNodes.append(contentsOf: children)
+            var addedElement = false
             for (offset, child) in children.enumerated() {
-                child.parentNode = self
+                if let childEl = child as? Element {
+                    addedElement = true
+                    let prevSuppress = childEl.suppressQueryIndexDirty
+                    childEl.suppressQueryIndexDirty = true
+                    childEl.parentNode = self
+                    childEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.isTagQueryIndexDirty = true
+                        childEl.isClassQueryIndexDirty = true
+                        childEl.isIdQueryIndexDirty = true
+                        childEl.isAttributeQueryIndexDirty = true
+                        childEl.isAttributeValueQueryIndexDirty = true
+                        childEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    child.parentNode = self
+                }
                 child.treeBuilder = self.treeBuilder
                 child.setSiblingIndex(startIndex + offset)
                 child.markSourceDirty()
+            }
+            if addedElement, let selfEl = self as? Element {
+                selfEl.markQueryIndexesDirty()
             }
             markSourceDirty()
             bumpTextMutationVersion()
@@ -1042,7 +1071,7 @@ open class Node: Equatable, Hashable {
     public func addChildren(_ index: Int, _ children: [Node]) throws {
         try Validate.isTrue(val: index >= 0 && index <= childNodes.count, msg: "Insert position out of bounds.")
         guard !children.isEmpty else { return }
-        for input in children { try validateChildInsertion(input) }
+        try validateChildInsertionBatch(children)
         if canBatchReparent(children) {
             var adjustedIndex = index
             for input in children where input.parentNode === self && input.siblingIndex < index {
@@ -1050,13 +1079,33 @@ open class Node: Equatable, Hashable {
             }
             batchDetachFromCurrentParents(children)
             childNodes.insert(contentsOf: children, at: adjustedIndex)
+            var addedElement = false
             for input in children {
-                input.parentNode = self
+                if let childEl = input as? Element {
+                    addedElement = true
+                    let prevSuppress = childEl.suppressQueryIndexDirty
+                    childEl.suppressQueryIndexDirty = true
+                    childEl.parentNode = self
+                    childEl.suppressQueryIndexDirty = prevSuppress
+                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.isTagQueryIndexDirty = true
+                        childEl.isClassQueryIndexDirty = true
+                        childEl.isIdQueryIndexDirty = true
+                        childEl.isAttributeQueryIndexDirty = true
+                        childEl.isAttributeValueQueryIndexDirty = true
+                        childEl.invalidateSelectorResultCache()
+                    }
+                } else {
+                    input.parentNode = self
+                }
                 input.treeBuilder = self.treeBuilder
             }
             reindexChildren(adjustedIndex)
             for input in children {
                 input.markSourceDirty()
+            }
+            if addedElement, let selfEl = self as? Element {
+                selfEl.markQueryIndexesDirty()
             }
             markSourceDirty()
             bumpTextMutationVersion()
@@ -1093,6 +1142,46 @@ open class Node: Equatable, Hashable {
         try Validate.isTrue(val: child !== self &&
             (!child.hasChildNodes() || !child.isAncestor(of: self)),
             msg: "A node cannot contain itself or one of its ancestors.")
+    }
+
+    /// Validates a batch of children in O(N + D) instead of walking `self`'s ancestors
+    /// once per non-leaf child (O(N * D)).
+    @inline(__always)
+    private func validateChildInsertionBatch(_ children: [Node]) throws {
+        if children.count <= 1 {
+            for child in children { try validateChildInsertion(child) }
+            return
+        }
+        var nonLeafIds: Set<ObjectIdentifier>? = nil
+        var firstNonLeaf: Node? = nil
+        for child in children {
+            try Validate.isTrue(val: child !== self,
+                msg: "A node cannot contain itself or one of its ancestors.")
+            if child.hasChildNodes() {
+                if let first = firstNonLeaf {
+                    if nonLeafIds == nil {
+                        nonLeafIds = Set<ObjectIdentifier>()
+                        nonLeafIds?.reserveCapacity(children.count)
+                        nonLeafIds?.insert(ObjectIdentifier(first))
+                    }
+                    nonLeafIds?.insert(ObjectIdentifier(child))
+                } else {
+                    firstNonLeaf = child
+                }
+            }
+        }
+        if let nonLeafIds {
+            var current = parentNode
+            while let ancestor = current {
+                if nonLeafIds.contains(ObjectIdentifier(ancestor)) {
+                    try Validate.fail(msg: "A node cannot contain itself or one of its ancestors.")
+                }
+                current = ancestor.parentNode
+            }
+        } else if let firstNonLeaf {
+            try Validate.isTrue(val: !firstNonLeaf.isAncestor(of: self),
+                msg: "A node cannot contain itself or one of its ancestors.")
+        }
     }
 
     /// Detaches a sibling group after Elements.remove() has ruled out callbacks
@@ -1593,7 +1682,10 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     public func indent(_ accum: StringBuilder, _ depth: Int, _ out: OutputSettings) {
         accum.appendNewline()
-        accum.appendSpaces(depth * Int(out.indentAmount()))
+        let rawPadding = depth * Int(out.indentAmount())
+        let maxPadding = out.maxPaddingWidth()
+        let padding = maxPadding >= 0 ? min(rawPadding, maxPadding) : rawPadding
+        accum.appendSpaces(padding)
     }
     
     /**
