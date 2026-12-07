@@ -1499,15 +1499,17 @@ class HtmlTreeBuilder: TreeBuilder {
     
     private func isSameFormattingElement(_ a: Element, _ b: Element) -> Bool {
         // same if: same namespace, tag, and attributes. Element.equals only checks tag, might in future check children
-        let aAttrs = a.getAttributes()
-        let bAttrs = b.getAttributes()
-        if aAttrs == nil || bAttrs == nil {
-            return aAttrs == nil && bAttrs == nil && a.nodeNameUTF8() == b.nodeNameUTF8()
+        guard a.nodeNameUTF8() == b.nodeNameUTF8() else {
+            return false
         }
-        
-        return a.nodeNameUTF8() == b.nodeNameUTF8() &&
-        // a.namespace().equals(b.namespace()) &&
-        aAttrs!.equals(o: bAttrs!)
+        let aAttrs = a.attributes
+        let bAttrs = b.attributes
+        let aEmpty = aAttrs == nil || (aAttrs!.attributes.isEmpty && aAttrs!.pendingAttributesCount == 0)
+        let bEmpty = bAttrs == nil || (bAttrs!.attributes.isEmpty && bAttrs!.pendingAttributesCount == 0)
+        if aEmpty || bEmpty {
+            return aEmpty && bEmpty
+        }
+        return aAttrs!.equals(o: bAttrs!)
         // todo: namespaces
     }
     

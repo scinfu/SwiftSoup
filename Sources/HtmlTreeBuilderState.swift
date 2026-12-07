@@ -1168,11 +1168,41 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             adopter = Element(formatEl!.tag(), tb.getBaseUri(), skipChildReserve: tb.isBulkBuilding)
                         }
                         adopter.treeBuilder = tb
-                        let childNodes: [Node] = furthestBlock!.getChildNodes()
-                        for childNode: Node in childNodes {
-                            try adopter.appendChild(childNode) // append will reparent. thus the clone to avoid concurrent mod.
+                        let furthest = furthestBlock!
+                        if !furthest.childNodes.isEmpty {
+                            // Bulk-transfer children in O(M) instead of repeated index-0
+                            // removeChild + reindexChildren calls during appendChild.
+                            let movedChildren = furthest.childNodes
+                            furthest.childNodes.removeAll(keepingCapacity: false)
+                            adopter.childNodes = movedChildren
+                            let isBulkBuilding = tb.isBulkBuilding
+                            var hadElementChild = false
+                            for index in movedChildren.indices {
+                                let child = movedChildren[index]
+                                child.setSiblingIndex(index)
+                                if isBulkBuilding {
+                                    child.treeBuilder = tb
+                                    child.parentNode = adopter
+                                } else {
+                                    child.parentNode = adopter
+                                    child.treeBuilder = tb
+                                    child.markSourceDirty()
+                                }
+                                if child is Element {
+                                    hadElementChild = true
+                                }
+                            }
+                            if !isBulkBuilding {
+                                furthest.markSourceDirty()
+                                if hadElementChild {
+                                    furthest.markQueryIndexesDirty()
+                                }
+                                furthest.bumpTextMutationVersion()
+                                adopter.markSourceDirty()
+                                adopter.bumpTextMutationVersion()
+                            }
                         }
-                        try furthestBlock?.appendChild(adopter)
+                        try furthest.appendChild(adopter)
                         tb.removeFromActiveFormattingElements(formatEl)
                         // todo: insert the element into the list of active formatting elements at the position of the aforementioned bookmark.
                         tb.removeFromStack(formatEl!)
