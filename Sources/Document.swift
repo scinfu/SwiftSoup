@@ -42,6 +42,7 @@ open class Document: Element {
     
     @usableFromInline
     internal var dirtySourceRoots: [ObjectIdentifier: Weak<Node>] = [:]
+    private var dirtySourceRootsCleanupThreshold: Int = 64
 
 
 
@@ -656,34 +657,37 @@ open class Document: Element {
         }
         let out = (_outputSettings.copy() as! OutputSettings).prettyPrint(pretty: false)
         var patches: [SourcePatch] = []
+        let sourceCount = sourceBuffer?.bytes.count ?? 0
 
-        func collect(_ node: Node, _ ancestorDirty: Bool) {
-            let nodeDirty = node.sourceRangeDirty
-            if nodeDirty && !ancestorDirty,
-               node.sourceRangeIsComplete,
-               let range = node.sourceRange,
-               range.isValid,
-               let source = sourceBuffer?.bytes,
-               range.end <= source.count {
-                if let replacement = try? node.outerHtmlUTF8Internal(out, allowRawSource: false) {
-                    patches.append(SourcePatch(range: range, replacement: replacement))
-                    return
+        func collect(_ startNode: Node) {
+            var stack: [(Node, Bool)] = [(startNode, false)]
+            while let (node, ancestorDirty) = stack.popLast() {
+                let nodeDirty = node.sourceRangeDirty
+                if nodeDirty && !ancestorDirty,
+                   node.sourceRangeIsComplete,
+                   let range = node.sourceRange,
+                   range.isValid,
+                   range.end <= sourceCount {
+                    if let replacement = try? node.outerHtmlUTF8Internal(out, allowRawSource: false) {
+                        patches.append(SourcePatch(range: range, replacement: replacement))
+                        continue
+                    }
                 }
-            }
-            let hasOwnRange = node.sourceRangeIsComplete && node.sourceRange != nil
-            let childAncestorDirty = ancestorDirty || (nodeDirty && hasOwnRange)
-            if node.hasChildNodes() {
-                for child in node.childNodes {
-                    collect(child, childAncestorDirty)
+                let hasOwnRange = node.sourceRangeIsComplete && node.sourceRange != nil
+                let childAncestorDirty = ancestorDirty || (nodeDirty && hasOwnRange)
+                if node.hasChildNodes() {
+                    for child in node.childNodes.reversed() {
+                        stack.append((child, childAncestorDirty))
+                    }
                 }
             }
         }
 
         if roots.isEmpty {
-            collect(self, false)
+            collect(self)
         } else {
             for root in roots {
-                collect(root, false)
+                collect(root)
             }
         }
         if patches.count > 1 {
@@ -703,31 +707,27 @@ open class Document: Element {
 
         if node === self {
             dirtySourceRoots = [identifier: Weak(self)]
+            dirtySourceRootsCleanupThreshold = 64
             return
         }
 
-        var ancestor = node.parentNode
-        while let current = ancestor {
-            let ancestorIdentifier = ObjectIdentifier(current)
-            if let registered = dirtySourceRoots[ancestorIdentifier]?.value,
-               registered === current,
-               registered.sourceRangeDirty {
-                return
-            }
-            ancestor = current.parentNode
+        let selfIdentifier = ObjectIdentifier(self)
+        if let registeredSelf = dirtySourceRoots[selfIdentifier]?.value,
+           registeredSelf === self,
+           self.sourceRangeDirty {
+            return
         }
 
-        cleanupDirtySourceRoots()
-        let descendantIdentifiers = dirtySourceRoots.compactMap { entry -> ObjectIdentifier? in
-            let (identifier, weakNode) = entry
-            guard let existing = weakNode.value,
-                  node.isAncestor(of: existing) else {
-                return nil
-            }
-            return identifier
+        if let parent = node.parentNode,
+           let registeredParent = dirtySourceRoots[ObjectIdentifier(parent)]?.value,
+           registeredParent === parent,
+           registeredParent.sourceRangeDirty {
+            return
         }
-        for descendantIdentifier in descendantIdentifiers {
-            dirtySourceRoots.removeValue(forKey: descendantIdentifier)
+
+        if dirtySourceRoots.count >= dirtySourceRootsCleanupThreshold {
+            cleanupDirtySourceRoots()
+            dirtySourceRootsCleanupThreshold = max(64, dirtySourceRoots.count * 2)
         }
         dirtySourceRoots[identifier] = Weak(node)
     }
@@ -735,7 +735,52 @@ open class Document: Element {
     @usableFromInline
     internal func currentDirtySourceRoots() -> [Node] {
         cleanupDirtySourceRoots()
-        return dirtySourceRoots.values.compactMap(\.value)
+        let selfIdentifier = ObjectIdentifier(self)
+        if let registeredSelf = dirtySourceRoots[selfIdentifier]?.value,
+           registeredSelf === self {
+            dirtySourceRoots = [selfIdentifier: Weak(self)]
+            dirtySourceRootsCleanupThreshold = 64
+            return [self]
+        }
+        if dirtySourceRoots.count <= 1 {
+            return dirtySourceRoots.values.compactMap(\.value)
+        }
+        var hasRegisteredAncestor: [ObjectIdentifier: Bool] = [:]
+        hasRegisteredAncestor.reserveCapacity(dirtySourceRoots.count)
+        var pruned: [ObjectIdentifier: Weak<Node>] = [:]
+        pruned.reserveCapacity(dirtySourceRoots.count)
+        var result: [Node] = []
+        result.reserveCapacity(dirtySourceRoots.count)
+        var path: [ObjectIdentifier] = []
+        for (id, weakNode) in dirtySourceRoots {
+            guard let node = weakNode.value else { continue }
+            path.removeAll(keepingCapacity: true)
+            var covered = false
+            var current = node.parentNode
+            while let ancestor = current {
+                let ancestorId = ObjectIdentifier(ancestor)
+                if dirtySourceRoots[ancestorId] != nil {
+                    covered = true
+                    break
+                }
+                if let cached = hasRegisteredAncestor[ancestorId] {
+                    covered = cached
+                    break
+                }
+                path.append(ancestorId)
+                current = ancestor.parentNode
+            }
+            for visitedId in path {
+                hasRegisteredAncestor[visitedId] = covered
+            }
+            if !covered {
+                pruned[id] = weakNode
+                result.append(node)
+            }
+        }
+        dirtySourceRoots = pruned
+        dirtySourceRootsCleanupThreshold = max(64, pruned.count * 2)
+        return result
     }
 
     @usableFromInline

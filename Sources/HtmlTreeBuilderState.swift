@@ -694,9 +694,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if let attrs = startTag._attributes,
                            let html = tb.getFromStack(UTF8Arrays.html) {
                             let htmlAttrs = html.getAttributes()!
-                            for attr in attrs.asList() where !htmlAttrs.hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
-                                htmlAttrs.put(attribute: attr)
-                            }
+                            htmlAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
                         }
                     }
                 case .body:
@@ -706,9 +704,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         startTag.ensureAttributes()
                         if let attrs = startTag._attributes {
                             let bodyAttrs = body.getAttributes()!
-                            for attr in attrs.asList() where !bodyAttrs.hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
-                                bodyAttrs.put(attribute: attr)
-                            }
+                            bodyAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
                         }
                     }
                 case .input:

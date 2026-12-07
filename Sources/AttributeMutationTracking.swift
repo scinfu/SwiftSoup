@@ -7,25 +7,102 @@ internal extension Attribute {
         // owner. Re-reading a singly owned list must not rescan the whole list
         // once per attribute. Mutation notifications still validate membership.
         if let owners = mutationOwners, owners.count == 1, owners[0].value === owner { return }
-        mutationOwners?.removeAll { reference in
-            guard let existing = reference.value else { return true }
-            // The caller is registering an attribute already in this owner. Avoid
-            // rescanning its array for every item returned by asList / iteration.
-            return existing !== owner && !existing.attributes.contains { $0 === self }
+        if mutationOwners == nil {
+            mutationOwners = [Weak(owner)]
+            return
         }
-        if mutationOwners?.contains(where: { $0.value === owner }) == true { return }
-        if mutationOwners == nil { mutationOwners = [] }
-        mutationOwners?.append(Weak(owner))
+        let currentCount = mutationOwners!.count
+        if currentCount <= 8 && mutationOwnerIndex == nil {
+            // For small shared lists, prune dead and removed secondary owners in O(1)
+            // using identity lookup without scanning large attribute arrays.
+            mutationOwners?.removeAll { reference in
+                guard let existing = reference.value else { return true }
+                return existing !== owner && !existing.containsAttributeIdentity(self, keyChanged: false)
+            }
+            if mutationOwners?.contains(where: { $0.value === owner }) == true { return }
+            mutationOwners?.append(Weak(owner))
+            return
+        }
+
+        let ownerId = ObjectIdentifier(owner)
+        if mutationOwnerIndex == nil {
+            var index: [ObjectIdentifier: Int] = [:]
+            index.reserveCapacity(currentCount + 1)
+            for slot in 0..<currentCount {
+                if let existing = mutationOwners![slot].value {
+                    index[ObjectIdentifier(existing)] = slot
+                }
+            }
+            mutationOwnerIndex = index
+        }
+        if let slot = mutationOwnerIndex?[ownerId], slot < mutationOwners!.count {
+            if mutationOwners![slot].value === owner { return }
+            if mutationOwners![slot].value == nil {
+                mutationOwners![slot] = Weak(owner)
+                return
+            }
+        }
+        let newSlot = mutationOwners!.count
+        mutationOwners!.append(Weak(owner))
+        mutationOwnerIndex?[ownerId] = newSlot
     }
 
-    func notifyMutationOwners(keyChanged: Bool) {
-        mutationOwners?.removeAll { reference in
-            guard let owner = reference.value else { return true }
-            return !owner.attributes.contains { $0 === self }
+    func notifyMutationOwners(
+        keyChanged: Bool,
+        newKeyHasUppercase: Bool = false,
+        skippingOwner: Attributes? = nil
+    ) {
+        guard let owners = mutationOwners, !owners.isEmpty else { return }
+        if owners.count == 1 {
+            guard let owner = owners[0].value else {
+                mutationOwners = nil
+                mutationOwnerIndex = nil
+                return
+            }
+            if owner === skippingOwner {
+                return
+            }
+            if !owner.containsAttributeIdentity(self, keyChanged: keyChanged) {
+                mutationOwners = nil
+                mutationOwnerIndex = nil
+                return
+            }
+            owner.attributeDidMutate(keyChanged: keyChanged, newKeyHasUppercase: newKeyHasUppercase)
+            return
         }
-        guard let owners = mutationOwners else { return }
+
+        var compacted: [Weak<Attributes>] = []
+        compacted.reserveCapacity(owners.count)
+        var compactedIndex: [ObjectIdentifier: Int]? = owners.count >= 4 ? [:] : nil
+        compactedIndex?.reserveCapacity(owners.count)
+        var toNotify: [Attributes] = []
+        toNotify.reserveCapacity(owners.count)
+
         for reference in owners {
-            reference.value?.attributeDidMutate(keyChanged: keyChanged)
+            guard let owner = reference.value else { continue }
+            if owner === skippingOwner {
+                let slot = compacted.count
+                compacted.append(reference)
+                compactedIndex?[ObjectIdentifier(owner)] = slot
+                continue
+            }
+            guard owner.containsAttributeIdentity(self, keyChanged: keyChanged) else { continue }
+            let slot = compacted.count
+            compacted.append(reference)
+            compactedIndex?[ObjectIdentifier(owner)] = slot
+            toNotify.append(owner)
+        }
+
+        if compacted.isEmpty {
+            mutationOwners = nil
+            mutationOwnerIndex = nil
+        } else {
+            mutationOwners = compacted
+            mutationOwnerIndex = compacted.count >= 4 ? compactedIndex : nil
+        }
+
+        for owner in toNotify {
+            owner.attributeDidMutate(keyChanged: keyChanged, newKeyHasUppercase: newKeyHasUppercase)
         }
     }
 }
@@ -35,11 +112,13 @@ internal extension Attributes {
         for attribute in attributes { attribute.observeMutations(in: self) }
     }
 
-    func attributeDidMutate(keyChanged: Bool) {
+    func attributeDidMutate(keyChanged: Bool, newKeyHasUppercase: Bool = true) {
         if keyChanged {
             invalidateKeyIndex()
             invalidateLowercasedKeysCache()
-            hasUppercaseKeys = attributes.contains { Self.containsAsciiUppercase($0.keySlice) }
+            if newKeyHasUppercase {
+                hasUppercaseKeys = true
+            }
         }
         notifyMutationOwners()
     }
@@ -47,17 +126,68 @@ internal extension Attributes {
     @usableFromInline
     func addOwner(_ node: Node) {
         if ownerNode === node { return }
-        additionalOwnerNodes?.removeAll { reference in
-            guard let owner = reference.value else { return true }
-            return owner.attributes !== self
-        }
         if let first = ownerNode, first.attributes === self {
-            if additionalOwnerNodes?.contains(where: { $0.value === node }) == true { return }
-            if additionalOwnerNodes == nil { additionalOwnerNodes = [] }
-            additionalOwnerNodes?.append(Weak(node))
+            let nodeId = ObjectIdentifier(node)
+            if var additional = additionalOwnerNodes {
+                if let index = additionalOwnerNodeIndex,
+                   let slot = index[nodeId],
+                   slot < additional.count {
+                    if additional[slot].value === node { return }
+                    if additional[slot].value == nil {
+                        additional[slot] = Weak(node)
+                        additionalOwnerNodes = additional
+                        return
+                    }
+                } else if additionalOwnerNodeIndex == nil {
+                    if additional.count < 4 {
+                        for slot in 0..<additional.count {
+                            if let existing = additional[slot].value {
+                                if existing === node { return }
+                            } else {
+                                additional[slot] = Weak(node)
+                                additionalOwnerNodes = additional
+                                return
+                            }
+                        }
+                        additional.append(Weak(node))
+                        additionalOwnerNodes = additional
+                        return
+                    }
+                    var index: [ObjectIdentifier: Int] = [:]
+                    index.reserveCapacity(additional.count + 1)
+                    for slot in 0..<additional.count {
+                        if let existing = additional[slot].value {
+                            index[ObjectIdentifier(existing)] = slot
+                        }
+                    }
+                    additionalOwnerNodeIndex = index
+                    if let slot = index[nodeId], additional[slot].value === node { return }
+                }
+                let newSlot = additional.count
+                additional.append(Weak(node))
+                additionalOwnerNodes = additional
+                additionalOwnerNodeIndex?[nodeId] = newSlot
+            } else {
+                additionalOwnerNodes = [Weak(node)]
+            }
         } else {
             // Remove a promoted owner from the secondary list to notify it once.
-            additionalOwnerNodes?.removeAll { $0.value === node }
+            if var additional = additionalOwnerNodes {
+                let nodeId = ObjectIdentifier(node)
+                if let slot = additionalOwnerNodeIndex?[nodeId],
+                   slot < additional.count,
+                   additional[slot].value === node {
+                    additional.remove(at: slot)
+                    additionalOwnerNodeIndex = nil
+                } else {
+                    additional.removeAll { reference in
+                        guard let owner = reference.value else { return true }
+                        return owner === node || owner.attributes !== self
+                    }
+                    additionalOwnerNodeIndex = nil
+                }
+                additionalOwnerNodes = additional.isEmpty ? nil : additional
+            }
             ownerNode = node
         }
     }
@@ -66,18 +196,43 @@ internal extension Attributes {
     func notifyMutationOwners() {
         // Shared collections may outlive their nodes. Release expired observer
         // boxes and restore the single-owner fast path when the primary expires.
-        additionalOwnerNodes?.removeAll { reference in
-            guard let node = reference.value else { return true }
-            return node.attributes !== self
-        }
-        if ownerNode?.attributes !== self {
-            ownerNode = nil
-            if let promoted = additionalOwnerNodes?.first?.value {
-                ownerNode = promoted
-                additionalOwnerNodes?.removeFirst()
+        if var additional = additionalOwnerNodes {
+            var compacted: [Weak<Node>] = []
+            compacted.reserveCapacity(additional.count)
+            for reference in additional {
+                guard let node = reference.value, node.attributes === self else { continue }
+                compacted.append(reference)
             }
+            additional = compacted
+            if ownerNode?.attributes !== self {
+                ownerNode = nil
+                if let promoted = additional.first?.value {
+                    ownerNode = promoted
+                    additional.removeFirst()
+                }
+            }
+            if additional.isEmpty {
+                additionalOwnerNodes = nil
+                additionalOwnerNodeIndex = nil
+            } else {
+                additionalOwnerNodes = additional
+                if additional.count >= 4 {
+                    var index: [ObjectIdentifier: Int] = [:]
+                    index.reserveCapacity(additional.count)
+                    for (slot, ref) in additional.enumerated() {
+                        if let node = ref.value {
+                            index[ObjectIdentifier(node)] = slot
+                        }
+                    }
+                    additionalOwnerNodeIndex = index
+                } else {
+                    additionalOwnerNodeIndex = nil
+                }
+            }
+        } else if ownerNode?.attributes !== self {
+            ownerNode = nil
         }
-        if additionalOwnerNodes?.isEmpty == true { additionalOwnerNodes = nil }
+
         func notify(_ node: Node) {
             guard node.attributes === self else { return }
             if let element = node as? Element {
