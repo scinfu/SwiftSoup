@@ -33,15 +33,62 @@ public class StructuralEvaluator: Evaluator, @unchecked Sendable {
         /// Whether matching this relative selector may leave the candidate's
         /// descendant subtree through a leading sibling combinator.
         let searchesFollowingSiblings: Bool
+        /// Whether the leading sibling combinator was `+` (immediate next sibling).
+        let immediateSiblingOnly: Bool
 
         public override init(_ evaluator: Evaluator) {
             self.searchesFollowingSiblings = false
+            self.immediateSiblingOnly = false
             super.init(evaluator)
         }
 
-        init(_ evaluator: Evaluator, followingSiblings: Bool) {
+        init(_ evaluator: Evaluator, followingSiblings: Bool, immediateSiblingOnly: Bool = false) {
             self.searchesFollowingSiblings = followingSiblings
+            self.immediateSiblingOnly = immediateSiblingOnly
             super.init(evaluator)
+        }
+
+        /// Returns true when a leading `+` relative selector cannot match any
+        /// sibling beyond `element.nextElementSibling()` (for example `:has(+ div > span)`),
+        /// while returning false for chained sibling combinators like `:has(+ div ~ span)`.
+        private static func restrictsToImmediateSiblingSubtree(_ eval: Evaluator) -> Bool {
+            let dynamicType = type(of: eval)
+            if dynamicType == ImmediatePreviousSibling.self,
+               let imm = eval as? ImmediatePreviousSibling,
+               type(of: imm.evaluator) == Root.self {
+                return true
+            }
+            if dynamicType == PreviousSibling.self || dynamicType == ImmediatePreviousSibling.self {
+                return false
+            }
+            if dynamicType == Parent.self || dynamicType == ImmediateParent.self,
+               let structural = eval as? StructuralEvaluator {
+                return restrictsToImmediateSiblingSubtree(structural.evaluator)
+            }
+            if dynamicType == CombiningEvaluator.And.self,
+               let andEval = eval as? CombiningEvaluator.And {
+                var anchoredToImmediateSibling = false
+                for sub in andEval.evaluators {
+                    let subType = type(of: sub)
+                    if subType == PreviousSibling.self {
+                        return false
+                    }
+                    if subType == ImmediatePreviousSibling.self,
+                       let imm = sub as? ImmediatePreviousSibling {
+                        if type(of: imm.evaluator) == Root.self {
+                            anchoredToImmediateSibling = true
+                        } else {
+                            return false
+                        }
+                    } else if subType == Parent.self || subType == ImmediateParent.self {
+                        if restrictsToImmediateSiblingSubtree(sub) {
+                            anchoredToImmediateSibling = true
+                        }
+                    }
+                }
+                return anchoredToImmediateSibling
+            }
+            return false
         }
 
         /// Detects direct sibling-relative shapes `:has(+ E)` and `:has(~ E)`
@@ -153,12 +200,18 @@ public class StructuralEvaluator: Evaluator, @unchecked Sendable {
         private func evaluateRelativeHas(_ element: Element, context: SelectorEvalContext?) throws -> Bool {
             var stack: [Element] = []
             if searchesFollowingSiblings {
-                var sibling = try element.nextElementSibling()
-                while let current = sibling {
-                    stack.append(current)
-                    sibling = try current.nextElementSibling()
+                if immediateSiblingOnly && Self.restrictsToImmediateSiblingSubtree(evaluator) {
+                    if let next = try element.nextElementSibling() {
+                        stack.append(next)
+                    }
+                } else {
+                    var sibling = try element.nextElementSibling()
+                    while let current = sibling {
+                        stack.append(current)
+                        sibling = try current.nextElementSibling()
+                    }
+                    stack.reverse()
                 }
-                stack.reverse()
             } else {
                 let children = element.childNodes
                 if !children.isEmpty {

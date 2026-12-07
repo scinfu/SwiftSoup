@@ -165,4 +165,102 @@ final class SelectorAndQueryComplexityTest: XCTestCase {
 
         XCTAssertLessThan(elapsed, 5, "Regex / indexOf took \(elapsed) s")
     }
+
+    func testRound2StructuralHasIndexedOrAndElementsIsAreLinear() throws {
+        // 1. Structural :has(...) shapes: > E, A > B, A B, A + B, A ~ B, + div > span, + div ~ span
+        let count = 2_000
+        let nestedHtml = "<main>" + (0..<count).map { i in
+            if i == count - 1 {
+                return "<section><b>a</b><i>m</i><span id='hit2'>z</span></section>"
+            }
+            return "<section><p id='p\(i)'>\(i)</p></section>"
+        }.joined() + "<article id='hit1'><script>var SECRET_TOKEN = 42;</script></article></main>"
+        let doc = try SwiftSoup.parse(nestedHtml)
+
+        let sibChainHtml = "<ul>"
+            + String(repeating: "<li><div><em>no</em></div></li>", count: 2_000)
+            + "<li id='beforeHit'>x</li><li><div><span>yes</span></div></li><li id='afterDiv'><span>tail</span></li></ul>"
+        let sibDoc = try SwiftSoup.parse(sibChainHtml)
+
+        // 2. Indexed Or with 500 missing branches + 2 real branches
+        let bigMissingOr = (0..<500).map { "#missing-\($0)" }.joined(separator: ", ")
+        let mixedOr = "#hit2, " + bigMissingOr + ", #hit1"
+
+        // 3. Elements.iS on 2,000 elements
+        let allSections = try doc.select("section")
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertEqual(try doc.select("section:has(> span)").size(), 1)
+        XCTAssertEqual(try doc.select("main:has(section > span)").size(), 1)
+        XCTAssertEqual(try doc.select("main:has(section span)").size(), 1)
+        XCTAssertEqual(try doc.select("section:has(i + span)").size(), 1)
+        XCTAssertEqual(try doc.select("section:has(b ~ span)").size(), 1)
+        XCTAssertEqual(try sibDoc.select("li:has(+ li > div > span)").size(), 1)
+        // Verify chained sibling combinator after `+` still matches accurately.
+        let chainedSibDoc = try SwiftSoup.parse("<ul><li>a</li><li>b</li><li id='afterDiv'>c</li></ul>")
+        XCTAssertEqual(try chainedSibDoc.select("li:has(+ li ~ #afterDiv)").size(), 1)
+        XCTAssertEqual(try doc.select(bigMissingOr).size(), 0)
+        let mixedOrMatches = try doc.select(mixedOr)
+        XCTAssertEqual(mixedOrMatches.size(), 2)
+        // Document order: #hit2 appears before #hit1 in nestedHtml.
+        XCTAssertEqual(mixedOrMatches.get(0).id(), "hit2")
+        XCTAssertEqual(mixedOrMatches.get(1).id(), "hit1")
+        XCTAssertTrue(try allSections.iS(":nth-child(\(count))"))
+        XCTAssertTrue(try allSections.iS(":has(span)"))
+        XCTAssertFalse(try allSections.iS(".never-present"))
+        XCTAssertEqual(try doc.select("article:containsData(secret_token)").size(), 1)
+        XCTAssertEqual(try doc.select("section:containsData(secret_token)").size(), 0)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+
+        XCTAssertLessThan(elapsed, 10, "Round-2 structural :has / Or / Elements.iS / :containsData took \(elapsed) s")
+    }
+
+    func testRound2QueryKeyHashingOnlyChildMultiClassAndAsymmetricFilterOutAreLinear() throws {
+        // 1. SelectorQueryKey hashes exact UTF-8 bytes so canonically equivalent NFC/NFD forms do not collide.
+        var keySet = Set<SelectorQueryKey>()
+        keySet.reserveCapacity(2_048)
+        let startKeys = DispatchTime.now().uptimeNanoseconds
+        for mask in 0..<2_048 {
+            var s = "a."
+            s.reserveCapacity(36)
+            for bit in 0..<11 {
+                s += ((mask >> bit) & 1) == 0 ? "\u{00E9}" : "e\u{0301}"
+            }
+            keySet.insert(SelectorQueryKey(s))
+        }
+        let keysElapsed = Double(DispatchTime.now().uptimeNanoseconds - startKeys) / 1_000_000_000
+        XCTAssertEqual(keySet.count, 2_048)
+        XCTAssertLessThan(keysElapsed, 5, "SelectorQueryKey insertion took \(keysElapsed) s")
+
+        // 2. :only-child with many comments
+        let comments = String(repeating: "<!-- c -->", count: 8_000)
+        let commentDoc = try SwiftSoup.parse("<div>\(comments)<span>solo</span></div>")
+
+        // 3. Multi-class smallest-bucket + batched class tokenization
+        let classNames = (0..<80).map { "c\($0)" }
+        let fullClassList = classNames.joined(separator: " ")
+        let multiClassHtml = "<div>"
+            + String(repeating: "<p class='common'>x</p>", count: 4_000)
+            + "<p class='common rare \(fullClassList)'>hit</p></div>"
+        let multiClassDoc = try SwiftSoup.parse(multiClassHtml)
+        let allClassesSelector = "." + classNames.joined(separator: ".")
+
+        // 4. Asymmetric filterOut (small x large and large x small)
+        let allPs = try multiClassDoc.select("p").array()
+        let smallExclude = Array(allPs.prefix(30))
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertEqual(try commentDoc.select("div > span:only-child").size(), 1)
+        XCTAssertEqual(try multiClassDoc.select(".common.rare").size(), 1)
+        XCTAssertEqual(try multiClassDoc.select("p.common.rare").size(), 1)
+        XCTAssertEqual(try multiClassDoc.select(allClassesSelector).size(), 1)
+        XCTAssertEqual(try multiClassDoc.select("p\(allClassesSelector)").size(), 1)
+        let filteredLargeMinusSmall = CssSelector.filterOut(allPs, smallExclude)
+        let filteredSmallMinusLarge = CssSelector.filterOut(smallExclude, allPs)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+
+        XCTAssertEqual(filteredLargeMinusSmall.size(), allPs.count - smallExclude.count)
+        XCTAssertEqual(filteredSmallMinusLarge.size(), 0)
+        XCTAssertLessThan(elapsed, 10, "Round-2 :only-child / multi-class / filterOut took \(elapsed) s")
+    }
 }

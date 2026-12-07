@@ -1561,6 +1561,84 @@ open class Element: Node {
         let results = normalizedClassNameIndex?[normalizedSlice]?.compactMap { $0.value } ?? []
         return Elements(results)
     }
+
+    /// Selects the smallest non-empty indexed bucket across `normalizedClasses`.
+    /// Returns `(Elements(), -1)` immediately if any class has zero matches, so
+    /// compound class selectors like `.common.rare` avoid scanning the large bucket.
+    @usableFromInline
+    internal func smallestClassBucketNormalizedBytes(_ normalizedClasses: [[UInt8]]) -> (Elements, Int) {
+        if normalizedClasses.isEmpty {
+            return (Elements(), -1)
+        }
+        for name in normalizedClasses where name.isEmpty {
+            return (Elements(), -1)
+        }
+        if isClassQueryIndexDirty || normalizedClassNameIndex == nil {
+            rebuildQueryIndexesForAllClasses()
+            isClassQueryIndexDirty = false
+        }
+        guard let index = normalizedClassNameIndex else {
+            return (Elements(), -1)
+        }
+        var bestIdx = -1
+        var bestCount = Int.max
+        var bestRefs: [Weak<Element>]? = nil
+        for (idx, name) in normalizedClasses.enumerated() {
+            guard let refs = index[ByteSlice.fromArray(name)], !refs.isEmpty else {
+                return (Elements(), -1)
+            }
+            if refs.count < bestCount {
+                bestCount = refs.count
+                bestIdx = idx
+                bestRefs = refs
+                if bestCount == 1 {
+                    break
+                }
+            }
+        }
+        guard bestIdx >= 0, let refs = bestRefs else {
+            return (Elements(), -1)
+        }
+        return (Elements(refs.compactMap { $0.value }), bestIdx)
+    }
+
+    /// Checks whether this element has all normalized (ASCII-lowercased) class
+    /// names by tokenizing the element's `class` attribute once into a set.
+    @usableFromInline
+    internal func hasAllNormalizedClasses(_ normalizedClasses: [[UInt8]], skipping skipIndex: Int) -> Bool {
+        guard let attributes else { return false }
+        let classSlice: ByteSlice
+        do {
+            classSlice = try attributes.getIgnoreCaseSlice(key: Element.classString)
+        } catch {
+            return false
+        }
+        guard !classSlice.isEmpty else { return false }
+        var tokenSet = Set<ByteSlice>()
+        var idx = 0
+        let count = classSlice.count
+        while idx < count {
+            while idx < count && classSlice[idx].isWhitespace {
+                idx &+= 1
+            }
+            let start = idx
+            while idx < count && !classSlice[idx].isWhitespace {
+                idx &+= 1
+            }
+            if idx > start {
+                let slice = classSlice[start..<idx]
+                let normalized = Attributes.containsAsciiUppercase(slice) ? slice.lowercased() : slice
+                tokenSet.insert(normalized)
+            }
+        }
+        for (i, className) in normalizedClasses.enumerated() {
+            if i == skipIndex { continue }
+            if !tokenSet.contains(ByteSlice.fromArray(className)) {
+                return false
+            }
+        }
+        return true
+    }
     
     /**
      Find elements that have a named attribute set. Case insensitive.
@@ -2356,6 +2434,44 @@ open class Element: Node {
             }
         }
         return accum.toString()
+    }
+
+    /// Case-insensitive ASCII search across `data()` contents without allocating
+    /// a concatenated `String` when a single data/comment node already matches.
+    internal func containsDataASCII(_ needleLower: [UInt8]) -> Bool {
+        guard !needleLower.isEmpty else { return false }
+        var pieces: [ByteSlice] = []
+        var pending = Array(childNodes.reversed())
+        while let node = pending.popLast() {
+            if let data = node as? DataNode {
+                let slice: ByteSlice = type(of: data) == DataNode.self
+                    ? data.wholeDataSlice()
+                    : ByteSlice.fromArray(data.getWholeDataUTF8())
+                if !slice.isEmpty {
+                    if StringUtil.containsLowercaseAscii(slice, needleLower) {
+                        return true
+                    }
+                    pieces.append(slice)
+                }
+            } else if let comment = node as? Comment {
+                let slice = ByteSlice.fromArray(comment.getDataUTF8())
+                if !slice.isEmpty {
+                    if StringUtil.containsLowercaseAscii(slice, needleLower) {
+                        return true
+                    }
+                    pieces.append(slice)
+                }
+            } else if let element = node as? Element {
+                pending.append(contentsOf: element.childNodes.reversed())
+            }
+        }
+        // Only concatenate if multiple data pieces exist and the needle could span a boundary.
+        guard pieces.count > 1 else { return false }
+        let accum = StringBuilder()
+        for piece in pieces {
+            accum.append(piece)
+        }
+        return StringUtil.containsLowercaseAscii(ByteSlice.fromArray(Array(accum.buffer)), needleLower)
     }
     
     /**

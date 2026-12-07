@@ -48,10 +48,13 @@ open class Collector {
             return elements
         }
         if let hasEval = eval as? StructuralEvaluator.Has,
-           type(of: hasEval) == StructuralEvaluator.Has.self,
-           !hasEval.searchesFollowingSiblings,
-           isRootIndependent(hasEval.evaluator) {
-            return try collectHas(hasEval, root: root, context: context)
+           let matchedIds = try SelectorEvalContext.computePrecomputedHasSet(for: hasEval, root: root, context: context) {
+            return collectMatchingIdsInDocumentOrder(matchedIds, root: root)
+        }
+        if let orEval = eval as? CombiningEvaluator.Or,
+           type(of: orEval) == CombiningEvaluator.Or.self,
+           let indexed = try collectIndexedOr(orEval, root: root, context: context) {
+            return indexed
         }
         let elements: Elements = Elements()
         if let andEval = eval as? CombiningEvaluator.And,
@@ -153,38 +156,24 @@ open class Collector {
         return false
     }
 
-    private static func collectHas(
-        _ hasEval: StructuralEvaluator.Has,
-        root: Element,
-        context: SelectorEvalContext?
-    ) throws -> Elements {
-        let matches = try collect(hasEval.evaluator, root, context: context)
-        if matches.isEmpty {
-            return Elements()
-        }
-        var hasDescendant = Set<ObjectIdentifier>()
-        hasDescendant.reserveCapacity(matches.size() * 2)
-        for el in matches.array() where el !== root {
-            var parent = el.parent()
-            while let current = parent {
-                // An earlier match already marked every ancestor above this one.
-                // Stop here so overlapping matches visit each ancestor only once.
-                guard hasDescendant.insert(ObjectIdentifier(current)).inserted else { break }
-                if current === root { break }
-                parent = current.parent()
-            }
-        }
-        if hasDescendant.isEmpty {
+    private static func collectMatchingIdsInDocumentOrder(
+        _ matchedIds: Set<ObjectIdentifier>,
+        root: Element
+    ) -> Elements {
+        if matchedIds.isEmpty {
             return Elements()
         }
         let elements = Elements()
-        elements.reserveCapacity(hasDescendant.count)
+        elements.reserveCapacity(matchedIds.count)
         var stack: ContiguousArray<Element> = []
         stack.reserveCapacity(root.childNodes.count + 1)
         stack.append(root)
         while let el = stack.popLast() {
-            if hasDescendant.contains(ObjectIdentifier(el)) {
+            if matchedIds.contains(ObjectIdentifier(el)) {
                 elements.add(el)
+                if elements.size() == matchedIds.count {
+                    break
+                }
             }
             let children = el.childNodes
             var i = children.count
@@ -196,6 +185,114 @@ open class Collector {
             }
         }
         return elements
+    }
+
+    private static func collectIndexedBranch(
+        _ branch: Evaluator,
+        root: Element,
+        context: SelectorEvalContext?
+    ) throws -> Elements? {
+        if let fast = try simpleEvaluatorFastPath(branch, root: root) {
+            return fast
+        }
+        if let andEval = branch as? CombiningEvaluator.And,
+           type(of: andEval) == CombiningEvaluator.And.self,
+           let seeded = try seedCandidates(for: andEval, root: root) {
+            let (seedElements, satisfiedIndex) = seeded
+            let evaluators = andEval.evaluators
+            if seedElements.isEmpty || (evaluators.count == 1 && satisfiedIndex == 0) {
+                return seedElements
+            }
+            let filtered = Elements()
+            filtered.reserveCapacity(seedElements.size())
+            for el in seedElements.array() {
+                var matchesAll = true
+                for (idx, evaluator) in evaluators.enumerated() {
+                    if idx == satisfiedIndex { continue }
+                    if (try? evaluator.matches(root, el, context)) == false {
+                        matchesAll = false
+                        break
+                    }
+                }
+                if matchesAll {
+                    filtered.add(el)
+                }
+            }
+            return filtered
+        }
+        return nil
+    }
+
+    private static func collectIndexedOr(
+        _ orEval: CombiningEvaluator.Or,
+        root: Element,
+        context: SelectorEvalContext?
+    ) throws -> Elements? {
+        guard orEval.supportsIndexedCandidateFiltering,
+              !orEval.evaluators.isEmpty else {
+            return nil
+        }
+        var nonEmptyBranches: [Elements] = []
+        for branch in orEval.evaluators {
+            guard let branchResult = try collectIndexedBranch(branch, root: root, context: context) else {
+                return nil
+            }
+            if !branchResult.isEmpty {
+                nonEmptyBranches.append(branchResult)
+            }
+        }
+        if nonEmptyBranches.isEmpty {
+            return Elements()
+        }
+        if nonEmptyBranches.count == 1 {
+            return nonEmptyBranches[0]
+        }
+        var matchedIds = Set<ObjectIdentifier>()
+        var uniqueElements: [Element] = []
+        for branch in nonEmptyBranches {
+            for el in branch.array() {
+                if matchedIds.insert(ObjectIdentifier(el)).inserted {
+                    uniqueElements.append(el)
+                }
+            }
+        }
+        // For small shallow unions, order by root-relative sibling-index path in
+        // O(M * depth) instead of walking the full DOM.
+        if uniqueElements.count <= 32 && SelectorEvalContext.isBuiltInElement(root) {
+            var paths: [(element: Element, path: [Int])] = []
+            paths.reserveCapacity(uniqueElements.count)
+            var canSortByPath = true
+            for el in uniqueElements {
+                var revPath: [Int] = []
+                var current: Element? = el
+                var reachedRoot = false
+                while let node = current {
+                    if node === root {
+                        reachedRoot = true
+                        break
+                    }
+                    if revPath.count >= 64 || !SelectorEvalContext.isBuiltInElement(node) {
+                        canSortByPath = false
+                        break
+                    }
+                    revPath.append(node.siblingIndex)
+                    current = node.parent()
+                }
+                if !canSortByPath || !reachedRoot {
+                    canSortByPath = false
+                    break
+                }
+                revPath.reverse()
+                paths.append((el, revPath))
+            }
+            if canSortByPath {
+                paths.sort { lhs, rhs in
+                    lhs.path.lexicographicallyPrecedes(rhs.path)
+                }
+                return Elements(paths.map(\.element))
+            }
+        }
+        return collectMatchingIdsInDocumentOrder(matchedIds, root: root)
     }
 
     private static func simpleEvaluatorFastPath(_ eval: Evaluator, root: Element) throws -> Elements? {

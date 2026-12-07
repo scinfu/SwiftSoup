@@ -7,46 +7,6 @@
 
 import Foundation
 
-private enum AsciiSearch {
-    @inline(__always)
-    static func lower(_ byte: UInt8) -> UInt8 {
-        if byte >= 65 && byte <= 90 {
-            return byte &+ 32
-        }
-        return byte
-    }
-
-    @inline(__always)
-    static func containsCaseInsensitive(_ haystack: ArraySlice<UInt8>, needleLower: [UInt8]) -> Bool {
-        let needleCount = needleLower.count
-        if needleCount == 0 {
-            return true
-        }
-        let hayCount = haystack.count
-        if hayCount < needleCount {
-            return false
-        }
-        let lastStart = haystack.endIndex - needleCount
-        var i = haystack.startIndex
-        while i <= lastStart {
-            if lower(haystack[i]) == needleLower[0] {
-                var j = 1
-                while j < needleCount {
-                    if lower(haystack[i + j]) != needleLower[j] {
-                        break
-                    }
-                    j += 1
-                }
-                if j == needleCount {
-                    return true
-                }
-            }
-            i += 1
-        }
-        return false
-    }
-}
-
 /// Evaluates that an element matches the selector.
 open class Evaluator: @unchecked Sendable {
     public init () {}
@@ -201,6 +161,13 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
+            if SelectorEvalContext.isBuiltInElement(element) {
+                guard let attributes = element.attributes else {
+                    return idBytes.isEmpty
+                }
+                let slice = try attributes.getIgnoreCaseSlice(key: Element.idString)
+                return slice.count == idBytes.count && slice.elementsEqual(idBytes)
+            }
             return idBytes == element.idUTF8()
         }
 
@@ -953,6 +920,19 @@ open class Evaluator: @unchecked Sendable {
             }
             return element.siblingElements().isEmpty()
         }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            let p = element.parent()
+            guard let p, !(p is Document) else { return false }
+            if let context, SelectorEvalContext.isBuiltInElement(element),
+               let info = context.positionalInfo(for: p) {
+                if info.totalElements == 0 { return true }
+                if info.totalElements == 1 { return info.siblingIndex[ObjectIdentifier(element)] != nil }
+                return false
+            }
+            return try matches(root, element)
+        }
+
         public override func toString() -> String {
             return ":only-child"
         }
@@ -1101,12 +1081,36 @@ open class Evaluator: @unchecked Sendable {
      */
     public final class ContainsData: Evaluator, @unchecked Sendable {
         private let searchText: String
+        private let searchTextLowerUTF8: [UInt8]?
 
         public init(_ searchText: String) {
-            self.searchText = searchText.lowercased()
+            let lowered = searchText.lowercased()
+            self.searchText = lowered
+            let utf8 = [UInt8](lowered.utf8)
+            if utf8.allSatisfy({ $0 < TokeniserStateVars.asciiUpperLimitByte }) {
+                self.searchTextLowerUTF8 = utf8
+            } else {
+                self.searchTextLowerUTF8 = nil
+            }
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
+            guard !searchText.isEmpty else { return false }
+            if let needle = searchTextLowerUTF8 {
+                return element.containsDataASCII(needle)
+            }
+            return element.data().lowercased().contains(searchText)
+        }
+
+        internal override func matches(_ root: Element, _ element: Element, _ context: SelectorEvalContext?) throws -> Bool {
+            guard !searchText.isEmpty else { return false }
+            if let context, root === context.queryRoot,
+               let withData = context.elementsWithDataSubtree() {
+                guard withData.contains(ObjectIdentifier(element)) else { return false }
+            }
+            if let needle = searchTextLowerUTF8 {
+                return element.containsDataASCII(needle)
+            }
             return element.data().lowercased().contains(searchText)
         }
 
@@ -1172,7 +1176,11 @@ internal extension Evaluator {
         if child === structural.evaluator { return self }
         if type(of: self) == StructuralEvaluator.Has.self {
             let has = self as! StructuralEvaluator.Has
-            return StructuralEvaluator.Has(child, followingSiblings: has.searchesFollowingSiblings)
+            return StructuralEvaluator.Has(
+                child,
+                followingSiblings: has.searchesFollowingSiblings,
+                immediateSiblingOnly: has.immediateSiblingOnly
+            )
         }
         if type(of: self) == StructuralEvaluator.Not.self { return StructuralEvaluator.Not(child) }
         if type(of: self) == StructuralEvaluator.Parent.self { return StructuralEvaluator.Parent(child) }

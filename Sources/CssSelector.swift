@@ -372,19 +372,34 @@ open class CssSelector {
             case .className(let className):
                 return root.getElementsByClassNormalizedBytes(className)
             case .classes(let firstClass, let otherClasses):
-                let classElements = root.getElementsByClassNormalizedBytes(firstClass)
-                if classElements.isEmpty { return classElements }
-                if otherClasses.isEmpty { return classElements }
+                if otherClasses.isEmpty {
+                    return root.getElementsByClassNormalizedBytes(firstClass)
+                }
+                var allClasses: [[UInt8]] = []
+                allClasses.reserveCapacity(otherClasses.count + 1)
+                allClasses.append(firstClass)
+                allClasses.append(contentsOf: otherClasses)
+                let (classElements, bestIdx) = root.smallestClassBucketNormalizedBytes(allClasses)
+                if classElements.isEmpty || bestIdx < 0 { return Elements() }
+                let useTokenSet = allClasses.count >= 5
                 let output = Elements()
                 output.reserveCapacity(classElements.size())
                 for el in classElements.array() {
-                    var matchesAll = true
-                    for className in otherClasses where !el.hasClass(className) {
-                        matchesAll = false
-                        break
-                    }
-                    if matchesAll {
-                        output.add(el)
+                    if useTokenSet {
+                        if el.hasAllNormalizedClasses(allClasses, skipping: bestIdx) {
+                            output.add(el)
+                        }
+                    } else {
+                        var matchesAll = true
+                        for (idx, className) in allClasses.enumerated() where idx != bestIdx {
+                            if !el.hasClass(className) {
+                                matchesAll = false
+                                break
+                            }
+                        }
+                        if matchesAll {
+                            output.add(el)
+                        }
                     }
                 }
                 return output
@@ -400,21 +415,34 @@ open class CssSelector {
                 }
                 return output
             case .tagClasses(let tagBytes, let tagId, let firstClass, let otherClasses):
-                let classElements = root.getElementsByClassNormalizedBytes(firstClass)
-                if classElements.isEmpty { return classElements }
+                var allClasses: [[UInt8]] = []
+                allClasses.reserveCapacity(otherClasses.count + 1)
+                allClasses.append(firstClass)
+                allClasses.append(contentsOf: otherClasses)
+                let (classElements, bestIdx) = root.smallestClassBucketNormalizedBytes(allClasses)
+                if classElements.isEmpty || bestIdx < 0 { return Elements() }
+                let useTokenSet = allClasses.count >= 5
                 let output = Elements()
                 output.reserveCapacity(classElements.size())
                 for el in classElements.array() {
                     if !CssSelector.matchesTagBytes(el, tagBytes, tagId) {
                         continue
                     }
-                    var matchesAll = true
-                    for className in otherClasses where !el.hasClass(className) {
-                        matchesAll = false
-                        break
-                    }
-                    if matchesAll {
-                        output.add(el)
+                    if useTokenSet {
+                        if el.hasAllNormalizedClasses(allClasses, skipping: bestIdx) {
+                            output.add(el)
+                        }
+                    } else {
+                        var matchesAll = true
+                        for (idx, className) in allClasses.enumerated() where idx != bestIdx {
+                            if !el.hasClass(className) {
+                                matchesAll = false
+                                break
+                            }
+                        }
+                        if matchesAll {
+                            output.add(el)
+                        }
                     }
                 }
                 return output
@@ -1371,17 +1399,39 @@ open class CssSelector {
     // exclude set. package open so that Elements can implement .not() selector.
     static func filterOut(_ elements: Array<Element>, _ outs: Array<Element>) -> Elements {
         let output: Elements = Elements()
-        if elements.count >= 64 && outs.count >= 64 {
+        guard !elements.isEmpty else { return output }
+        guard !outs.isEmpty else {
+            output.reserveCapacity(elements.count)
+            for el in elements { output.add(el) }
+            return output
+        }
+        let useHashSet = elements.count >= 256 || outs.count >= 256 || (elements.count * outs.count >= 256)
+        if useHashSet {
             // Element equality requires object identity. Keep input order and
-            // duplicates, but avoid rescanning a large exclusion list per item.
-            var excluded = Set<ObjectIdentifier>()
-            excluded.reserveCapacity(outs.count)
-            for el in outs { excluded.insert(ObjectIdentifier(el)) }
-            for el in elements where !excluded.contains(ObjectIdentifier(el)) {
-                output.add(el)
+            // duplicates while hashing whichever side is smaller to stay O(N + M).
+            if outs.count <= elements.count {
+                var excluded = Set<ObjectIdentifier>()
+                excluded.reserveCapacity(outs.count)
+                for el in outs { excluded.insert(ObjectIdentifier(el)) }
+                for el in elements where !excluded.contains(ObjectIdentifier(el)) {
+                    output.add(el)
+                }
+            } else {
+                var remaining = Set<ObjectIdentifier>()
+                remaining.reserveCapacity(elements.count)
+                for el in elements { remaining.insert(ObjectIdentifier(el)) }
+                for el in outs {
+                    remaining.remove(ObjectIdentifier(el))
+                    if remaining.isEmpty { break }
+                }
+                if !remaining.isEmpty {
+                    for el in elements where remaining.contains(ObjectIdentifier(el)) {
+                        output.add(el)
+                    }
+                }
             }
         } else {
-            // Small or strongly asymmetric inputs do not amortize a hash table.
+            // Tiny inputs do not amortize a hash table.
             for el in elements where !outs.contains(el) {
                 output.add(el)
             }

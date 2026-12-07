@@ -1,7 +1,6 @@
 // CSS matches code points, not Swift's canonically equivalent String values.
-// Keep the original String storage; equality compares UTF-8 without allocating a
-// second copy. Canonically equivalent strings may share a hash, which is safe:
-// the byte-exact equality check still keeps their cache entries distinct.
+// Keep the original String storage; equality and hashing both operate on exact
+// UTF-8 bytes so canonically equivalent distinct byte sequences do not collide.
 @usableFromInline
 struct SelectorQueryKey: Hashable, Sendable {
     private let query: String
@@ -18,6 +17,15 @@ struct SelectorQueryKey: Hashable, Sendable {
 
     @usableFromInline
     func hash(into hasher: inout Hasher) {
-        hasher.combine(query)
+        let utf8 = query.utf8
+        hasher.combine(utf8.count)
+        let hashed = utf8.withContiguousStorageIfAvailable { buffer in
+            hasher.combine(bytes: UnsafeRawBufferPointer(buffer))
+            return true
+        }
+        if hashed == nil {
+            let bytes = Array(utf8)
+            bytes.withUnsafeBytes { hasher.combine(bytes: $0) }
+        }
     }
 }
