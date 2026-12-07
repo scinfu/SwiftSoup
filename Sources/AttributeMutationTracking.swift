@@ -42,6 +42,24 @@ internal extension Attribute {
                 return
             }
         }
+        if mutationOwners!.count >= mutationOwnerCleanupThreshold {
+            var compacted: [Weak<Attributes>] = []
+            compacted.reserveCapacity(mutationOwners!.count)
+            var rebuiltIndex: [ObjectIdentifier: Int] = [:]
+            rebuiltIndex.reserveCapacity(mutationOwners!.count + 1)
+            for reference in mutationOwners! {
+                guard let existing = reference.value else { continue }
+                guard existing === owner || existing.containsAttributeIdentity(self, keyChanged: false) else { continue }
+                let existingId = ObjectIdentifier(existing)
+                guard rebuiltIndex[existingId] == nil else { continue }
+                rebuiltIndex[existingId] = compacted.count
+                compacted.append(reference)
+            }
+            mutationOwners = compacted
+            mutationOwnerIndex = rebuiltIndex
+            mutationOwnerCleanupThreshold = max(16, compacted.count * 2)
+            if rebuiltIndex[ownerId] != nil { return }
+        }
         let newSlot = mutationOwners!.count
         mutationOwners!.append(Weak(owner))
         mutationOwnerIndex?[ownerId] = newSlot
@@ -96,9 +114,11 @@ internal extension Attribute {
         if compacted.isEmpty {
             mutationOwners = nil
             mutationOwnerIndex = nil
+            mutationOwnerCleanupThreshold = 16
         } else {
             mutationOwners = compacted
             mutationOwnerIndex = compacted.count >= 4 ? compactedIndex : nil
+            mutationOwnerCleanupThreshold = max(16, compacted.count * 2)
         }
 
         for owner in toNotify {
@@ -128,44 +148,60 @@ internal extension Attributes {
         if ownerNode === node { return }
         if let first = ownerNode, first.attributes === self {
             let nodeId = ObjectIdentifier(node)
-            if var additional = additionalOwnerNodes {
-                if let index = additionalOwnerNodeIndex,
-                   let slot = index[nodeId],
-                   slot < additional.count {
-                    if additional[slot].value === node { return }
-                    if additional[slot].value == nil {
-                        additional[slot] = Weak(node)
-                        additionalOwnerNodes = additional
+            if additionalOwnerNodes != nil {
+                let count = additionalOwnerNodes!.count
+                if let slot = additionalOwnerNodeIndex?[nodeId], slot < count {
+                    if additionalOwnerNodes![slot].value === node { return }
+                    if additionalOwnerNodes![slot].value == nil {
+                        additionalOwnerNodes![slot] = Weak(node)
                         return
                     }
                 } else if additionalOwnerNodeIndex == nil {
-                    if additional.count < 4 {
-                        for slot in 0..<additional.count {
-                            if let existing = additional[slot].value {
+                    if count < 4 {
+                        var firstFreeSlot: Int? = nil
+                        for slot in 0..<count {
+                            if let existing = additionalOwnerNodes![slot].value {
                                 if existing === node { return }
-                            } else {
-                                additional[slot] = Weak(node)
-                                additionalOwnerNodes = additional
-                                return
+                            } else if firstFreeSlot == nil {
+                                firstFreeSlot = slot
                             }
                         }
-                        additional.append(Weak(node))
-                        additionalOwnerNodes = additional
+                        if let freeSlot = firstFreeSlot {
+                            additionalOwnerNodes![freeSlot] = Weak(node)
+                        } else {
+                            additionalOwnerNodes!.append(Weak(node))
+                        }
                         return
                     }
                     var index: [ObjectIdentifier: Int] = [:]
-                    index.reserveCapacity(additional.count + 1)
-                    for slot in 0..<additional.count {
-                        if let existing = additional[slot].value {
+                    index.reserveCapacity(count + 1)
+                    for slot in 0..<count {
+                        if let existing = additionalOwnerNodes![slot].value {
                             index[ObjectIdentifier(existing)] = slot
                         }
                     }
                     additionalOwnerNodeIndex = index
-                    if let slot = index[nodeId], additional[slot].value === node { return }
+                    if let slot = index[nodeId], additionalOwnerNodes![slot].value === node { return }
                 }
-                let newSlot = additional.count
-                additional.append(Weak(node))
-                additionalOwnerNodes = additional
+                if additionalOwnerNodes!.count >= additionalOwnerCleanupThreshold {
+                    var compacted: [Weak<Node>] = []
+                    compacted.reserveCapacity(additionalOwnerNodes!.count)
+                    var rebuiltIndex: [ObjectIdentifier: Int] = [:]
+                    rebuiltIndex.reserveCapacity(additionalOwnerNodes!.count + 1)
+                    for reference in additionalOwnerNodes! {
+                        guard let existing = reference.value, existing.attributes === self else { continue }
+                        let existingId = ObjectIdentifier(existing)
+                        guard rebuiltIndex[existingId] == nil else { continue }
+                        rebuiltIndex[existingId] = compacted.count
+                        compacted.append(reference)
+                    }
+                    additionalOwnerNodes = compacted
+                    additionalOwnerNodeIndex = rebuiltIndex
+                    additionalOwnerCleanupThreshold = Swift.max(16, compacted.count * 2)
+                    if rebuiltIndex[nodeId] != nil { return }
+                }
+                let newSlot = additionalOwnerNodes!.count
+                additionalOwnerNodes!.append(Weak(node))
                 additionalOwnerNodeIndex?[nodeId] = newSlot
             } else {
                 additionalOwnerNodes = [Weak(node)]
@@ -173,6 +209,7 @@ internal extension Attributes {
         } else {
             // Remove a promoted owner from the secondary list to notify it once.
             if var additional = additionalOwnerNodes {
+                additionalOwnerNodes = nil
                 let nodeId = ObjectIdentifier(node)
                 if let slot = additionalOwnerNodeIndex?[nodeId],
                    slot < additional.count,
@@ -187,6 +224,9 @@ internal extension Attributes {
                     additionalOwnerNodeIndex = nil
                 }
                 additionalOwnerNodes = additional.isEmpty ? nil : additional
+                if additional.isEmpty {
+                    additionalOwnerCleanupThreshold = 16
+                }
             }
             ownerNode = node
         }
@@ -214,8 +254,10 @@ internal extension Attributes {
             if additional.isEmpty {
                 additionalOwnerNodes = nil
                 additionalOwnerNodeIndex = nil
+                additionalOwnerCleanupThreshold = 16
             } else {
                 additionalOwnerNodes = additional
+                additionalOwnerCleanupThreshold = Swift.max(16, additional.count * 2)
                 if additional.count >= 4 {
                     var index: [ObjectIdentifier: Int] = [:]
                     index.reserveCapacity(additional.count)

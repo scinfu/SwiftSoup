@@ -159,4 +159,29 @@ final class AttributesAndDirtyRootsComplexityTest: XCTestCase {
         let patches = try doc.sourcePatches()
         XCTAssertEqual(patches.count, 1)
     }
+
+    func testSharedAttributesDeduplicatesOwnerAfterDeadSlotAndPrunesTransientOwners() throws {
+        let shared = Attributes()
+        try shared.put("data-x", "1")
+        let primary = Element(try Tag.valueOf("div"), "")
+        primary.attributes = shared
+
+        var transient: Element? = Element(try Tag.valueOf("span"), "")
+        transient!.attributes = shared
+        let survivor = Element(try Tag.valueOf("p"), "")
+        survivor.attributes = shared
+        // Release transient so additionalOwnerNodes has [Weak(nil), Weak(survivor)].
+        transient = nil
+        // Re-adding survivor must not create a duplicate entry in the free slot.
+        shared.addOwner(survivor)
+        let liveCount = (shared.additionalOwnerNodes ?? []).filter { $0.value === survivor }.count
+        XCTAssertEqual(liveCount, 1)
+
+        // Repeatedly attaching transient unmutated owners must stay bounded via periodic compaction.
+        for _ in 0..<2_000 {
+            let temp = Element(try Tag.valueOf("em"), "")
+            temp.attributes = shared
+        }
+        XCTAssertLessThan((shared.additionalOwnerNodes ?? []).count, 200)
+    }
 }

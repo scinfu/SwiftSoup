@@ -159,6 +159,7 @@ open class Attributes: NSCopying {
     internal weak var ownerNode: Node?
     internal var additionalOwnerNodes: [Weak<Node>]? = nil
     internal var additionalOwnerNodeIndex: [ObjectIdentifier: Int]? = nil
+    internal var additionalOwnerCleanupThreshold: Int = 16
 
     // Retain the existing single-owner fast path for targeted internal invalidation.
     @usableFromInline

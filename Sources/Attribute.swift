@@ -12,6 +12,7 @@ open class Attribute {
     // Weak ownership preserves the lifetime of detached attributes and DOM trees.
     internal var mutationOwners: [Weak<Attributes>]? = nil
     internal var mutationOwnerIndex: [ObjectIdentifier: Int]? = nil
+    internal var mutationOwnerCleanupThreshold: Int = 16
 
     /// The element type of a dictionary: a tuple containing an individual
     /// key-value pair.

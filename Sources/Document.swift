@@ -889,6 +889,7 @@ open class Document: Element {
         clone.parsedAsXml = parsedAsXml
         clone.fragmentParseSettings = fragmentParseSettings
         clone.dirtySourceRoots.removeAll(keepingCapacity: false)
+        clone.dirtySourceRootsCleanupThreshold = 64
     }
 
 }
