@@ -487,13 +487,37 @@ open class Node: Equatable, Hashable {
     /**
      Gets the Document associated with this Node.
      - returns: the Document associated with this Node, or `nil` if there is no such Document.
+
+     Lookup is iterative for built-in node types. Application-defined subclasses
+     remain open dispatch points so overrides on ancestors are honored; chains of
+     application-defined subclasses can still recurse through inherited base calls.
      */
     @inline(__always)
     open func ownerDocument() -> Document? {
         if let document = self as? Document {
             return document
         }
-        return parentNode?.ownerDocument()
+        var current: Node = self
+        while let parent = current.parentNode {
+            let parentType = type(of: parent)
+            if parentType == Document.self {
+                return parent as? Document
+            }
+            // These are all built-in Node subclasses in the library. Dispatch on
+            // application subclasses so an ancestor override can redirect lookup.
+            if parentType != Element.self,
+               parentType != Node.self,
+               parentType != FormElement.self,
+               parentType != TextNode.self,
+               parentType != DataNode.self,
+               parentType != Comment.self,
+               parentType != DocumentType.self,
+               parentType != XmlDeclaration.self {
+                return parent.ownerDocument()
+            }
+            current = parent
+        }
+        return current as? Document
     }
 
     /// A token that changes when text content in this node's tree mutates.
@@ -731,7 +755,7 @@ open class Node: Equatable, Hashable {
     
     /**
      Wrap the supplied HTML around this node.
-     - parameter html: HTML to wrap around this element, e.g. `<div class="head"></div>`. Can be arbitrarily deep.
+     - parameter html: HTML to wrap around this node, e.g. `<div class="head"></div>`. The parsed fragment is subject to the parser's nesting limits.
      - returns: this node, for chaining.
      */
     @discardableResult
@@ -794,12 +818,11 @@ open class Node: Equatable, Hashable {
     
     @inline(__always)
     private func getDeepChild(el: Element) -> Element {
-        let children = el.children()
-        if (children.size() > 0) {
-            return getDeepChild(el: children.get(0))
-        } else {
-            return el
+        var current = el
+        while let first = current.children().first() {
+            current = first
         }
+        return current
     }
     
     /**

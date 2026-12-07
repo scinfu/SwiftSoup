@@ -8,6 +8,24 @@ final class StackOverflow463Test: XCTestCase {
             + String(repeating: "</div>", count: depth)
     }
 
+    private func installProgrammaticDeepTree(depth: Int, under parent: Element) throws -> Element {
+        let tag = try Tag.valueOf("div")
+        let baseUri = parent.getBaseUriUTF8()
+        let deepest = Element(tag, baseUri, skipChildReserve: true)
+        let text = TextNode(Array("x".utf8), baseUri)
+        deepest.childNodes = [text]
+        text.parentNode = deepest
+        var current = deepest
+        for _ in 1..<depth {
+            let wrapper = Element(tag, baseUri, skipChildReserve: true)
+            wrapper.childNodes = [current]
+            current.parentNode = wrapper
+            current = wrapper
+        }
+        try parent.appendChild(current)
+        return deepest
+    }
+
     private func runOnSmallStack(
         file: StaticString = #filePath,
         line: UInt = #line,
@@ -28,9 +46,12 @@ final class StackOverflow463Test: XCTestCase {
     }
 
     func testDeepSerializationWithoutSourceReuseOnSmallStack() throws {
-        let inner = deepHTML(depth: 3_000)
-        // Build the fixture on the caller's stack to isolate serialization.
-        nonisolated(unsafe) let document = try SwiftSoup.parse(inner)
+        let depth = 3_000
+        let inner = deepHTML(depth: depth)
+        // Parse a shallow source document, then construct the deep DOM directly
+        // so this test isolates serialization rather than parser nesting.
+        nonisolated(unsafe) let document = try SwiftSoup.parse("<html><head></head><body></body></html>")
+        _ = try installProgrammaticDeepTree(depth: depth, under: XCTUnwrap(document.body()))
         document.outputSettings().prettyPrint(pretty: false)
         runOnSmallStack {
             let body = try XCTUnwrap(document.body())
@@ -42,22 +63,40 @@ final class StackOverflow463Test: XCTestCase {
     }
 
     func testDeepMutationAndSourceReuseSerializationOnSmallStack() throws {
-        let depth = 3_000
+        let depth = 500
+        let inner = deepHTML(depth: depth)
         nonisolated(unsafe) let document = try SwiftSoup.parse(
-            "<html><head></head><body>" + deepHTML(depth: depth) + "</body></html>"
-        )
+            "<html><head></head><body>" + inner + "</body></html>")
         document.outputSettings().prettyPrint(pretty: false)
-        // Resolve the target before starting the thread to isolate dirty propagation.
+        nonisolated(unsafe) let body = try XCTUnwrap(document.body())
+        // Keep parser source ranges so this tests source reuse invalidation.
         nonisolated(unsafe) let leaf = try XCTUnwrap(document.select("div").last())
+        XCTAssertNotNil(leaf.sourceRange)
+        XCTAssertFalse(leaf.sourceRangeDirty)
         let expected = String(repeating: "<div>", count: depth - 1)
             + "<div data-x=\"1\">x</div>"
             + String(repeating: "</div>", count: depth - 1)
         runOnSmallStack {
             try leaf.attr("data-x", "1")
             XCTAssertTrue(leaf.sourceRangeDirty)
-            let body = try XCTUnwrap(document.body())
             XCTAssertTrue(body.childNode(0).sourceRangeDirty)
             // The mutation dirties every ancestor, preventing a clean-source shortcut.
+            XCTAssertEqual(try body.html(), expected)
+            XCTAssertEqual(try body.outerHtml(), "<body>" + expected + "</body>")
+        }
+    }
+
+    func testProgrammaticDeepMutationAndSerializationOnSmallStack() throws {
+        let depth = 3_000
+        nonisolated(unsafe) let document = try SwiftSoup.parse("<html><head></head><body></body></html>")
+        document.outputSettings().prettyPrint(pretty: false)
+        nonisolated(unsafe) let body = try XCTUnwrap(document.body())
+        nonisolated(unsafe) let leaf = try installProgrammaticDeepTree(depth: depth, under: body)
+        let expected = String(repeating: "<div>", count: depth - 1)
+            + "<div data-x=\"1\">x</div>"
+            + String(repeating: "</div>", count: depth - 1)
+        runOnSmallStack {
+            try leaf.attr("data-x", "1")
             XCTAssertEqual(try body.html(), expected)
             XCTAssertEqual(try body.outerHtml(), "<body>" + expected + "</body>")
         }

@@ -50,6 +50,8 @@ class HtmlTreeBuilder: TreeBuilder {
     private var baseUriSetFromDoc: Bool = false
     private var headElement: Element? // the current head element
     private var formElement: FormElement? // the current form element
+    private var fragmentContextForm: FormElement? // external form whose associations commit only after fragment parsing succeeds
+    private var pendingFragmentFormAssociations: [Element] = []
     private var contextElement: Element? // fragment parse context -- could be null even if fragment parsing
     private var formattingElements: Array<Element?> = Array<Element?>() // active (open) formatting elements
     private var pendingTableCharacters: Array<PendingTableCharacter> =  Array<PendingTableCharacter>() // chars in table to be shifted out
@@ -125,6 +127,8 @@ class HtmlTreeBuilder: TreeBuilder {
         defer {
             constructingFragment = false
             stackTrackingDirty = true
+            pendingFragmentFormAssociations.removeAll(keepingCapacity: true)
+            fragmentContextForm = nil
         }
         contextElement = context
         fragmentParsing = true
@@ -157,8 +161,9 @@ class HtmlTreeBuilder: TreeBuilder {
             root = try Element(Tag.valueOf(UTF8Arrays.html, settings), baseUri)
             root?.treeBuilder = self
             try Validate.notNull(obj: root)
+            try ensureCanOpenElement()
             try doc.appendChild(root!)
-            push(root!)
+            try push(root!)
             resetInsertionMode()
             
             // setup form element to nearest form on context (up ancestor chain). ensures form controls are associated
@@ -168,6 +173,7 @@ class HtmlTreeBuilder: TreeBuilder {
             for parent: Element in contextChain.array() {
                 if let x = (parent as? FormElement) {
                     formElement = x
+                    fragmentContextForm = x
                     break
                 }
             }
@@ -179,6 +185,11 @@ class HtmlTreeBuilder: TreeBuilder {
         constructingFragment = true
         resetStackTracking()
         try runParser()
+        if let fragmentContextForm {
+            for element in pendingFragmentFormAssociations {
+                fragmentContextForm.addElement(element)
+            }
+        }
         if (context != nil && root != nil) {
             return root!.getChildNodes()
         } else {
@@ -337,8 +348,9 @@ class HtmlTreeBuilder: TreeBuilder {
         // when the spec expects an empty tag, will directly hit insertEmpty, so won't generate this fake end tag.
         let isSelfClosing = startTag.isSelfClosing()
         if isSelfClosing {
+            try ensureCanOpenElement()
             let el: Element = try insertEmpty(startTag)
-            push(el)
+            try push(el)
             tokeniser.transition(TokeniserState.Data) // handles <script />, otherwise needs breakout steps from script data
             try tokeniser.emit(emptyEnd.reset().name(el.tagNameUTF8()))  // ensure we get out of whatever state we are in. emitted for yielded processing
             return el
@@ -403,8 +415,9 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @inlinable
     func insert(_ el: Element) throws {
+        try ensureCanOpenElement()
         try insertNode(el)
-        push(el)
+        try push(el)
     }
     
     @discardableResult
@@ -468,6 +481,9 @@ class HtmlTreeBuilder: TreeBuilder {
         } else {
             el = FormElement(tag, baseUri, skipChildReserve: isBulkBuilding)
         }
+        if onStack {
+            try ensureCanOpenElement()
+        }
         setFormElement(el)
         if let range = startTag.sourceRange {
             el.setSourceRange(range, complete: false)
@@ -475,7 +491,7 @@ class HtmlTreeBuilder: TreeBuilder {
         registerPendingAttributes(el)
         try insertNode(el)
         if (onStack) {
-            push(el)
+            try push(el)
         }
         return el
     }
@@ -656,7 +672,11 @@ class HtmlTreeBuilder: TreeBuilder {
         
         // connect form controls to their form element
         if let n = (node as? Element), n.tag().isFormListed() {
-            formElement?.addElement(n)
+            if constructingFragment, let formElement, formElement === fragmentContextForm {
+                pendingFragmentFormAssociations.append(n)
+            } else {
+                formElement?.addElement(n)
+            }
         }
     }
     
@@ -712,7 +732,8 @@ class HtmlTreeBuilder: TreeBuilder {
     }
     
     @inlinable
-    func push(_ element: Element) {
+    func push(_ element: Element) throws {
+        try ensureCanOpenElement()
         stack.append(element)
         updateStackTrackingOnPush(element)
     }
@@ -1057,6 +1078,7 @@ class HtmlTreeBuilder: TreeBuilder {
             return
         }
         
+        try ensureCanOpenElement()
         stack.insert(input, at: stack.index(after: index))
         stackTrackingDirty = true
     }
@@ -1348,8 +1370,11 @@ class HtmlTreeBuilder: TreeBuilder {
         return fosterInserts
     }
     
-    func setFosterInserts(_ fosterInserts: Bool) {
+    func withFosterInserts<T>(_ fosterInserts: Bool, _ operation: () throws -> T) rethrows -> T {
+        let previous = self.fosterInserts
         self.fosterInserts = fosterInserts
+        defer { self.fosterInserts = previous }
+        return try operation()
     }
     
     func getFormElement() -> FormElement? {
@@ -1435,14 +1460,15 @@ class HtmlTreeBuilder: TreeBuilder {
     func lastFormattingElement() -> Element? {
         return formattingElements.last ?? nil
     }
-    
+
     func removeLastFormattingElement() -> Element? {
         return formattingElements.removeLast()
     }
     
     // active formatting elements
-    func pushActiveFormattingElements(_ input: Element) {
-        var numSeen: Int = 0
+    func pushActiveFormattingElements(_ input: Element) throws {
+        var numSeen = 0
+        var duplicateToRemove: Int?
         for pos in (0..<formattingElements.count).reversed() {
             let el: Element? = formattingElements[pos]
             if (el == nil) { // marker
@@ -1454,9 +1480,19 @@ class HtmlTreeBuilder: TreeBuilder {
             }
             
             if (numSeen == 3) {
-                formattingElements.remove(at: pos)
+                duplicateToRemove = pos
                 break
             }
+        }
+        let resultingCount = formattingElements.count - (duplicateToRemove == nil ? 0 : 1)
+        guard resultingCount < Self.maximumOpenElementCount else {
+            throw Exception.Error(
+                type: .IllegalArgumentException,
+                Message: "HTML parser cannot retain more than \(Self.maximumOpenElementCount) active formatting entries"
+            )
+        }
+        if let duplicateToRemove {
+            formattingElements.remove(at: duplicateToRemove)
         }
         formattingElements.append(input)
     }
@@ -1557,7 +1593,13 @@ class HtmlTreeBuilder: TreeBuilder {
         try formattingElements = replaceInQueue(formattingElements, out, input)
     }
     
-    func insertMarkerToFormattingElements() {
+    func insertMarkerToFormattingElements() throws {
+        guard formattingElements.count < Self.maximumOpenElementCount else {
+            throw Exception.Error(
+                type: .IllegalArgumentException,
+                Message: "HTML parser cannot retain more than \(Self.maximumOpenElementCount) active formatting entries"
+            )
+        }
         formattingElements.append(nil)
     }
     

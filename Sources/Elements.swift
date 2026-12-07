@@ -391,7 +391,7 @@ open class Elements: NSCopying {
 	 <p><i><b>This</b></i> is <i><b>SwiftSoup</b></i></p>
 	 ```
 	 
-	 - parameter html: HTML to wrap around each element, e.g. `<div class="head"></div>`. Can be arbitrarily deep.
+	 - parameter html: HTML to wrap around each element, e.g. `<div class="head"></div>`. Each parsed fragment is subject to the parser's nesting limits.
 	 - returns: this (for chaining)
 	 - seealso: ``Element/wrap(_:)``
 	*/

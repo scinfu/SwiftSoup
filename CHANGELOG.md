@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* Reject HTML and XML input that would require more than 512 open parsed elements. HTML also limits active formatting entries, including markers, to 512. Parsing reports `IllegalArgumentException`; fragment replacement leaves existing children and form associations intact when parsing fails.
 * `:lt(n)` no longer matches the element `select` was called on, like jsoup. `doc.select(":lt(1)")` no longer returns the document, and `div.select(":lt(1)")` no longer returns the div.
 * Avoid repeated paragraph-scope cache rebuilds while closing deeply nested HTML. Track every button-scope boundary, including `object`, `applet`, and `marquee`, and consult the live stack during manual processing or custom-settings callbacks.
 * Batch ordered sibling groups in `Elements.remove()` and compact only the affected suffix. Perform the first removal normally before checking that the remaining removal paths have no callbacks or retained selector caches, preserving subclass dispatch, errors, mutation tokens, and detached `siblingIndex` values. Shuffled groups and bridged Foundation collections retain sequential removal.

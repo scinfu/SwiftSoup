@@ -57,12 +57,12 @@ final class FormattingStackLookupTest: XCTestCase {
     func testFormattingMarkersAndStackMembershipStayIndependent() throws {
         let builder = HtmlTreeBuilder()
         let element = try Element(Tag.valueOf("b"), "")
-        builder.pushActiveFormattingElements(element)
+        try builder.pushActiveFormattingElements(element)
         XCTAssertTrue(builder.isInActiveFormattingElements(element))
         XCTAssertFalse(builder.onStack(element))
         builder.stack = [element]
         XCTAssertTrue(builder.onStack(element))
-        builder.insertMarkerToFormattingElements()
+        try builder.insertMarkerToFormattingElements()
         XCTAssertNil(builder.lastFormattingElement())
         XCTAssertTrue(builder.onStack(element))
         builder.clearFormattingElementsToLastMarker()
