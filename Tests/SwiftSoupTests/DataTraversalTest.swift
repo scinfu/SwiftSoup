@@ -143,4 +143,41 @@ final class DataTraversalTest: XCTestCase {
         }
     }
 
+    func testCopyAndOuterHtmlDoNotMaterializeSliceBackedDataNodes() throws {
+        let doc = try SwiftSoup.parse("<script>hello</script>")
+        let script = try XCTUnwrap(doc.select("script").first())
+        let original = try XCTUnwrap(script.childNodes.first as? DataNode)
+        XCTAssertNil(original.attributes)
+
+        let cloned = try XCTUnwrap(original.copy(parent: nil) as? DataNode)
+        let deepCloned = try XCTUnwrap(original.copyForDeepClone(parent: nil) as? DataNode)
+        XCTAssertNil(original.attributes)
+        XCTAssertNil(cloned.attributes)
+        XCTAssertNil(deepCloned.attributes)
+        XCTAssertEqual(try cloned.outerHtml(), "hello")
+        XCTAssertEqual(try deepCloned.outerHtml(), "hello")
+        XCTAssertNil(cloned.attributes)
+        XCTAssertNil(deepCloned.attributes)
+
+        cloned.setWholeData("mutated")
+        XCTAssertEqual(try original.outerHtml(), "hello")
+        XCTAssertEqual(try cloned.outerHtml(), "mutated")
+
+        let multi = DataNode(slice: ByteSlice.fromArray(Array("foo".utf8)), baseUri: [])
+        multi.appendSlice(ByteSlice.fromArray(Array("bar".utf8)))
+        XCTAssertNil(multi.attributes)
+        let multiClone = try XCTUnwrap(multi.copy(parent: nil) as? DataNode)
+        XCTAssertNil(multi.attributes)
+        XCTAssertNil(multiClone.attributes)
+        XCTAssertEqual(try multi.outerHtml(), "foobar")
+        XCTAssertEqual(try multiClone.outerHtml(), "foobar")
+        XCTAssertNil(multi.attributes)
+        XCTAssertNil(multiClone.attributes)
+
+        let custom = CustomDataNode(slice: ByteSlice.fromArray(Array("stored".utf8)), baseUri: [])
+        let customClone = try XCTUnwrap(custom.copy(parent: nil) as? DataNode)
+        XCTAssertEqual(customClone.getWholeData(), "custom")
+        XCTAssertEqual(original.nodeNameUTF8(), Array("#data".utf8))
+    }
+
 }
