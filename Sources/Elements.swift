@@ -639,21 +639,31 @@ open class Elements: NSCopying {
 		if let cached = cache[startId] {
 			return cached
 		}
+		if element is Document {
+			cache[startId] = element
+			return element
+		}
 		var path: [ObjectIdentifier] = [startId]
 		var current: Element = element
 		var foundRoot: Element?
-		while let parent = current.parent() {
-			if !SelectorEvalContext.isBuiltInElement(parent) {
+		while let parentNode = current.parentNode {
+			guard let parent = parentNode as? Element,
+			      SelectorEvalContext.isBuiltInElement(parent) else {
 				if let doc = element.ownerDocument() {
 					return doc
 				}
-				var top = parent
+				var top = current
 				while let p = top.parent() { top = p }
 				return top
 			}
 			let pid = ObjectIdentifier(parent)
 			if let cached = cache[pid] {
 				foundRoot = cached
+				break
+			}
+			if parent is Document {
+				foundRoot = parent
+				path.append(pid)
 				break
 			}
 			path.append(pid)

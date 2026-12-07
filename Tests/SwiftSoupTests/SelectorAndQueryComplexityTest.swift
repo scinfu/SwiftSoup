@@ -263,4 +263,26 @@ final class SelectorAndQueryComplexityTest: XCTestCase {
         XCTAssertEqual(filteredSmallMinusLarge.size(), 0)
         XCTAssertLessThan(elapsed, 10, "Round-2 :only-child / multi-class / filterOut took \(elapsed) s")
     }
+
+    func testContainsDataUnicodeBoundariesAndVerticalTabMultiClassSemantics() throws {
+        // Combining marks (single piece and across comment boundaries) must not false-positive.
+        let combiningDoc = try SwiftSoup.parse("<div><script>a\u{0301}</script><p><!--a--><!--\u{0301}--></p></div>")
+        XCTAssertEqual(try combiningDoc.select("script:containsData(a)").size(), 0)
+        XCTAssertEqual(try combiningDoc.select("p:containsData(a)").size(), 0)
+
+        // Non-ASCII case folding (Kelvin sign U+212A lowercases to "k") must still match.
+        let kelvinDoc = try SwiftSoup.parse("<div><script>\u{212A}</script></div>")
+        XCTAssertEqual(try kelvinDoc.select("script:containsData(k)").size(), 1)
+
+        // Vertical tab (\u{000B}) is NOT an HTML ASCII whitespace class delimiter.
+        let vtabDoc = try SwiftSoup.parse("<div class=\"a b c d e\u{000B}f\"></div>")
+        XCTAssertEqual(try vtabDoc.select(".a.b.c.d.e").size(), 0)
+        XCTAssertEqual(try vtabDoc.select(".e").size(), 0)
+
+        // Detached weak parentNode link with :first-child must not throw.
+        let parent = Element(try Tag.valueOf("div"), "")
+        let detached = Element(try Tag.valueOf("span"), "")
+        try detached.setParentNode(parent)
+        XCTAssertTrue(try Evaluator.IsFirstChild().matches(parent, detached))
+    }
 }

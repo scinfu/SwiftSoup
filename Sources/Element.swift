@@ -338,7 +338,8 @@ open class Element: Node {
     internal var normalizedTagNameIndex: [ByteSlice: [Weak<Element>]]? = nil
     @usableFromInline
     internal var isTagQueryIndexDirty: Bool = false
-    private var tagQueryIndexIsComplete: Bool = false
+    @usableFromInline
+    internal var tagQueryIndexIsComplete: Bool = false
     
     /// Lazily-built class → elements index (normalized lowercase UTF‑8 keys).
     /// Rebuilt on class/DOM mutations to avoid stale results.
@@ -1618,11 +1619,11 @@ open class Element: Node {
         var idx = 0
         let count = classSlice.count
         while idx < count {
-            while idx < count && classSlice[idx].isWhitespace {
+            while idx < count && StringUtil.isAsciiWhitespaceByte(classSlice[idx]) {
                 idx &+= 1
             }
             let start = idx
-            while idx < count && !classSlice[idx].isWhitespace {
+            while idx < count && !StringUtil.isAsciiWhitespaceByte(classSlice[idx]) {
                 idx &+= 1
             }
             if idx > start {
@@ -2437,8 +2438,9 @@ open class Element: Node {
     }
 
     /// Case-insensitive ASCII search across `data()` contents without allocating
-    /// a concatenated `String` when a single data/comment node already matches.
-    internal func containsDataASCII(_ needleLower: [UInt8]) -> Bool {
+    /// a concatenated `String`. Returns `nil` if any data/comment node contains
+    /// non-ASCII bytes so callers fall back to Unicode-aware `String` matching.
+    internal func containsDataASCII(_ needleLower: [UInt8]) -> Bool? {
         guard !needleLower.isEmpty else { return false }
         var pieces: [ByteSlice] = []
         var pending = Array(childNodes.reversed())
@@ -2448,24 +2450,25 @@ open class Element: Node {
                     ? data.wholeDataSlice()
                     : ByteSlice.fromArray(data.getWholeDataUTF8())
                 if !slice.isEmpty {
-                    if StringUtil.containsLowercaseAscii(slice, needleLower) {
-                        return true
-                    }
+                    guard StringUtil.isAscii(slice) else { return nil }
                     pieces.append(slice)
                 }
             } else if let comment = node as? Comment {
                 let slice = ByteSlice.fromArray(comment.getDataUTF8())
                 if !slice.isEmpty {
-                    if StringUtil.containsLowercaseAscii(slice, needleLower) {
-                        return true
-                    }
+                    guard StringUtil.isAscii(slice) else { return nil }
                     pieces.append(slice)
                 }
             } else if let element = node as? Element {
                 pending.append(contentsOf: element.childNodes.reversed())
             }
         }
-        // Only concatenate if multiple data pieces exist and the needle could span a boundary.
+        guard !pieces.isEmpty else { return false }
+        for piece in pieces {
+            if StringUtil.containsLowercaseAscii(piece, needleLower) {
+                return true
+            }
+        }
         guard pieces.count > 1 else { return false }
         let accum = StringBuilder()
         for piece in pieces {
@@ -3703,6 +3706,7 @@ internal extension Element {
     @inlinable
     func rebuildQueryIndexesForThisNodeOnly() {
         normalizedTagNameIndex = nil
+        tagQueryIndexIsComplete = false
         normalizedClassNameIndex = nil
         normalizedIdIndex = nil
         normalizedAttributeNameIndex = nil

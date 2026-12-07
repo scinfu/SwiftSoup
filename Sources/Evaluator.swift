@@ -851,7 +851,10 @@ open class Evaluator: @unchecked Sendable {
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             let p = element.parent()
             if element !== root, let p, !(p is Document) {
-                if SelectorEvalContext.isBuiltInElement(element), SelectorEvalContext.isBuiltInElement(p) {
+                if SelectorEvalContext.isBuiltInElement(element),
+                   SelectorEvalContext.isBuiltInElement(p),
+                   p.childNodes.indices.contains(element.siblingIndex),
+                   p.childNodes[element.siblingIndex] === element {
                     return (try element.previousElementSibling()) == nil
                 }
                 return (try element.elementSiblingIndex()) == 0
@@ -866,7 +869,10 @@ open class Evaluator: @unchecked Sendable {
                let info = context.positionalInfo(for: p) {
                 return (info.siblingIndex[ObjectIdentifier(element)] ?? 0) == 0
             }
-            if SelectorEvalContext.isBuiltInElement(element), SelectorEvalContext.isBuiltInElement(p) {
+            if SelectorEvalContext.isBuiltInElement(element),
+               SelectorEvalContext.isBuiltInElement(p),
+               p.childNodes.indices.contains(element.siblingIndex),
+               p.childNodes[element.siblingIndex] === element {
                 return (try element.previousElementSibling()) == nil
             }
             return (try element.elementSiblingIndex()) == 0
@@ -1096,8 +1102,8 @@ open class Evaluator: @unchecked Sendable {
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             guard !searchText.isEmpty else { return false }
-            if let needle = searchTextLowerUTF8 {
-                return element.containsDataASCII(needle)
+            if let needle = searchTextLowerUTF8, let asciiMatch = element.containsDataASCII(needle) {
+                return asciiMatch
             }
             return element.data().lowercased().contains(searchText)
         }
@@ -1108,8 +1114,8 @@ open class Evaluator: @unchecked Sendable {
                let withData = context.elementsWithDataSubtree() {
                 guard withData.contains(ObjectIdentifier(element)) else { return false }
             }
-            if let needle = searchTextLowerUTF8 {
-                return element.containsDataASCII(needle)
+            if let needle = searchTextLowerUTF8, let asciiMatch = element.containsDataASCII(needle) {
+                return asciiMatch
             }
             return element.data().lowercased().contains(searchText)
         }
