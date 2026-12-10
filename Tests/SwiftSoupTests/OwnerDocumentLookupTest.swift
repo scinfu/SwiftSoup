@@ -145,11 +145,19 @@ final class OwnerDocumentLookupTest: XCTestCase {
         XCTAssertTrue(result.load() === document)
     }
 
+    private static func withScopedRelease(_ body: () throws -> Void) rethrows {
+        #if canImport(ObjectiveC)
+        try autoreleasepool(invoking: body)
+        #else
+        try body()
+        #endif
+    }
+
     func testRetainedChildAndAttributesClearBackReferencesOnParentDeinit() throws {
         var retainedChild: Element?
         var retainedGrandchild: Element?
         var retainedAttrs: Attributes?
-        try autoreleasepool {
+        try Self.withScopedRelease {
             let doc = try SwiftSoup.parse(
                 "<html><body><div class=\"box\"><p id=\"p1\"><span>hi</span></p></div></body></html>",
                 "",
@@ -172,7 +180,7 @@ final class OwnerDocumentLookupTest: XCTestCase {
     func testDetachedCopyAndSetParentNodeDoNotDangleOnParentDeinit() throws {
         var detachedCopy: Node?
         var manuallyParented: Element?
-        try autoreleasepool {
+        try Self.withScopedRelease {
             let tempParent = try Element(Tag.valueOf("div"), "")
             let source = try Element(Tag.valueOf("span"), "")
             detachedCopy = source.copy(parent: tempParent)
