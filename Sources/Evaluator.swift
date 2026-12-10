@@ -323,6 +323,68 @@ open class Evaluator: @unchecked Sendable {
     }
 
     /**
+     Evaluator for the CSS `|=` attribute selector (exact value or value followed by a hyphen).
+     */
+    public final class AttributeWithValueDashMatch: AttributeKeyPair, @unchecked Sendable {
+        public override init(_ key: String, _ value: String) throws {
+            try super.init(key, value)
+        }
+
+        public override func matches(_ root: Element, _ element: Element) throws -> Bool {
+            if let slice = element.attrSlice(keyBytes) {
+                return dashMatches(slice)
+            }
+            if !Element.isAbsAttributeKey(keyBytes) {
+                return false
+            }
+            let bytes = try element.attr(keyBytes)
+            guard !bytes.isEmpty else { return false }
+            return dashMatches(bytes)
+        }
+
+        @inline(__always)
+        private func dashMatches(_ candidate: ByteSlice) -> Bool {
+            if StringUtil.isAscii(candidate), StringUtil.isAscii(valueBytes) {
+                if candidate.count == valueBytes.count {
+                    return StringUtil.hasPrefixLowercaseAscii(candidate, valueBytes)
+                }
+                guard candidate.count > valueBytes.count,
+                      candidate[valueBytes.count] == 0x2D else { return false }
+                return StringUtil.hasPrefixLowercaseAscii(candidate, valueBytes)
+            }
+            let lower = candidate.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }.lowercased()
+            return dashMatchesLowercased(lower)
+        }
+
+        @inline(__always)
+        private func dashMatches(_ candidate: [UInt8]) -> Bool {
+            if StringUtil.isAscii(candidate), StringUtil.isAscii(valueBytes) {
+                if candidate.count == valueBytes.count {
+                    return StringUtil.hasPrefixLowercaseAscii(candidate, valueBytes)
+                }
+                guard candidate.count > valueBytes.count,
+                      candidate[valueBytes.count] == 0x2D else { return false }
+                return StringUtil.hasPrefixLowercaseAscii(candidate, valueBytes)
+            }
+            return dashMatchesLowercased(String(decoding: candidate, as: UTF8.self).lowercased())
+        }
+
+        @inline(__always)
+        private func dashMatchesLowercased(_ lower: String) -> Bool {
+            if lower == value {
+                return true
+            }
+            guard lower.hasPrefix(value) else { return false }
+            let nextIndex = lower.index(lower.startIndex, offsetBy: value.count)
+            return nextIndex < lower.endIndex && lower[nextIndex] == "-"
+        }
+
+        public override func toString() -> String {
+            return "[\(key)|=\(value)]"
+        }
+    }
+
+    /**
      * Evaluator for attribute name/value matching (value prefix)
      */
     public final class AttributeWithValueStarting: AttributeKeyPair, @unchecked Sendable {

@@ -118,6 +118,7 @@ open class Collector {
             dynamicType == Evaluator.AttributeStarting.self ||
             dynamicType == Evaluator.AttributeWithValue.self ||
             dynamicType == Evaluator.AttributeWithValueNot.self ||
+            dynamicType == Evaluator.AttributeWithValueDashMatch.self ||
             dynamicType == Evaluator.AttributeWithValueStarting.self ||
             dynamicType == Evaluator.AttributeWithValueEnding.self ||
             dynamicType == Evaluator.AttributeWithValueContaining.self ||

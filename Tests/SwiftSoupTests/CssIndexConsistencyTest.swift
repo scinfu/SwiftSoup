@@ -123,6 +123,16 @@ final class CssIndexConsistencyTest: XCTestCase {
         }
     }
 
+    func testDashMatchAttributeSelector() throws {
+        let doc = try SwiftSoup.parse("<p id='exact' lang='en'></p><p id='regional' lang='en-US'></p><p id='longer' lang='eng'></p><p id='other' lang='fr'></p><p id='unicodeExact' lang='ü'></p><p id='unicodeDash' lang='ü-AT'></p><p id='unicodeLonger' lang='über'></p>")
+        try assertPaths(doc, "[lang|=en]", ["exact", "regional"])
+        try assertPaths(doc, "[lang|='EN']", ["exact", "regional"])
+        try assertPaths(doc, "[lang|='Ü']", ["unicodeExact", "unicodeDash"])
+
+        let empty = try SwiftSoup.parse("<p id='empty' data-v=''></p><p id='hyphen' data-v='-suffix'></p><p id='other' data-v='suffix'></p><p id='missing'></p>")
+        try assertPaths(empty, "[data-v|='']", ["empty", "hyphen"])
+    }
+
     func testRegexCanMatchPresentEmptyPhysicalAttributes() throws {
         let doc = try SwiftSoup.parse("<p id='empty' data-v=''></p><p id='full' data-v='abc'></p><p id='missing'></p>")
         for query in ["[data-v~=^$]", "p[data-v~=^$]", "[data-v~=^$]:not(#absent)"] {
@@ -133,12 +143,12 @@ final class CssIndexConsistencyTest: XCTestCase {
 
     func testEmptyVirtualValuesDoNotInventResolvedAttributes() throws {
         let doc = try SwiftSoup.parse("<a id='relative' href='/item'></a><a id='empty' href=''></a><a id='absolute' href='https://example.com/a'></a><a id='missing'></a>")
-        for query in ["[abs:href='']", "[abs:href~=^$]", "[abs:href^='']", "[abs:href$='']", "[abs:href*='']"] {
+        for query in ["[abs:href='']", "[abs:href~=^$]", "[abs:href^='']", "[abs:href$='']", "[abs:href*='']", "[abs:href|='']"] {
             try assertPaths(doc, query, [])
             try assertPaths(doc, query + ":not(#absent)", [])
         }
         try doc.setBaseUri("https://example.com")
-        for query in ["[abs:href='']", "[abs:href~=^$]", "[abs:href^='']", "[abs:href$='']", "[abs:href*='']"] {
+        for query in ["[abs:href='']", "[abs:href~=^$]", "[abs:href^='']", "[abs:href$='']", "[abs:href*='']", "[abs:href|='']"] {
             try assertPaths(doc, query, [])
         }
     }
