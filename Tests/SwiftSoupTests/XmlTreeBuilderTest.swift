@@ -6,7 +6,7 @@
 //
 
 import XCTest
-import SwiftSoup
+@testable import SwiftSoup
 
 class XmlTreeBuilderTest: XCTestCase {
     private let issue309Xml = """
@@ -292,6 +292,51 @@ class XmlTreeBuilderTest: XCTestCase {
     func testEmptyXmlDeclarationDelimitersStayBogusComment() throws {
         let doc = try SwiftSoup.parse("<??><root/>", "", Parser.xmlParser())
         XCTAssertTrue(doc.childNode(0) is Comment)
+    }
+
+    func testXmlNamespaceStackPreservesDeferredAttributesAndResolvesNamespaces() throws {
+        let xml = """
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg">
+          <body class="ebook">
+            <p data-id="1">text</p>
+            <svg xmlns="http://www.w3.org/2000/svg"><rect/><g xmlns=""><custom/></g><circle/></svg>
+            <s:path/>
+            <m:math xmlns:m="http://www.w3.org/1998/Math/MathML"><m:mi/></m:math>
+            <math xmlns="http://www.w3.org/1998/Math/MathML"/>
+            <span class="after"/>
+          </body>
+        </html>
+        """
+        let doc = try SwiftSoup.parse(xml, "", Parser.xmlParser())
+        let html = try XCTUnwrap(doc.child(0))
+        let body = try XCTUnwrap(html.child(0))
+        let p = try XCTUnwrap(body.child(0))
+        let svg = try XCTUnwrap(body.child(1))
+        let rect = try XCTUnwrap(svg.child(0))
+        let g = try XCTUnwrap(svg.child(1))
+        let custom = try XCTUnwrap(g.child(0))
+        let circle = try XCTUnwrap(svg.child(2))
+        let prefixedPath = try XCTUnwrap(body.child(2))
+        let mathContainer = try XCTUnwrap(body.child(3))
+        let mathMi = try XCTUnwrap(mathContainer.child(0))
+        let selfClosingMath = try XCTUnwrap(body.child(4))
+        let trailingSpan = try XCTUnwrap(body.child(5))
+
+        XCTAssertEqual(html.namespace(), .html)
+        XCTAssertEqual(body.namespace(), .html)
+        XCTAssertEqual(p.namespace(), .html)
+        // Non-xmlns elements keep deferred pendingAttributes unmaterialized.
+        XCTAssertNotNil(p.attributes?.pendingAttributes)
+        XCTAssertEqual(svg.namespace(), .svg)
+        XCTAssertEqual(rect.namespace(), .svg)
+        XCTAssertEqual(g.namespace(), .other)
+        XCTAssertEqual(custom.namespace(), .other)
+        XCTAssertEqual(circle.namespace(), .svg)
+        XCTAssertEqual(prefixedPath.namespace(), .svg)
+        XCTAssertEqual(mathContainer.namespace(), .mathml)
+        XCTAssertEqual(mathMi.namespace(), .mathml)
+        XCTAssertEqual(selfClosingMath.namespace(), .mathml)
+        XCTAssertEqual(trailingSpan.namespace(), .html)
     }
 
 }

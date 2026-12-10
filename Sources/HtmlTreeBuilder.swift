@@ -19,15 +19,16 @@ class HtmlTreeBuilder: TreeBuilder {
     
     private enum TagSets {
         // tag searches
-        static let inScope = ParsingStrings(["applet", "caption", "html", "table", "td", "th", "marquee", "object"])
+        static let inScope = ParsingStrings(["applet", "caption", "html", "table", "td", "th", "marquee", "object", "template"])
         static let list = ParsingStrings(["ol", "ul"])
         static let button = ParsingStrings(["button"])
-        static let tableScope = ParsingStrings(["html", "table"])
+        static let tableScope = ParsingStrings(["html", "table", "template"])
         static let selectScope = ParsingStrings(["optgroup", "option"])
         static let endTags = ParsingStrings(["dd", "dt", "li", "option", "optgroup", "p", "rp", "rt"])
         static let titleTextarea = ParsingStrings(["title", "textarea"])
         static let frames = ParsingStrings(["iframe", "noembed", "noframes", "style", "xmp"])
         static let liBreakers = ParsingStrings(["address", "div", "p"])
+        static let templateUTF8: [UInt8] = "template".utf8Array
         
         static let special = ParsingStrings(["address", "applet", "area", "article", "aside", "base", "basefont", "bgsound",
                                              "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup", "command", "dd",
@@ -36,7 +37,7 @@ class HtmlTreeBuilder: TreeBuilder {
                                              "iframe", "img", "input", "isindex", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav",
                                              "noembed", "noframes", "noscript", "object", "ol", "p", "param", "plaintext", "pre", "script",
                                              "search", "section", "select", "style", "summary", "table", "tbody", "td", "textarea", "tfoot", "th", "thead",
-                                             "title", "tr", "ul", "wbr", "xmp"])
+                                             "title", "tr", "ul", "wbr", "xmp", "template"])
     }
     
     private enum StackContexts {
@@ -45,6 +46,7 @@ class HtmlTreeBuilder: TreeBuilder {
         static let tableRow = ParsingStrings(["tr"])
     }
     
+    var templateModes: [HtmlTreeBuilderState] = []
     private var _state: HtmlTreeBuilderState = HtmlTreeBuilderState.Initial // the current state
     private var _originalState: HtmlTreeBuilderState = HtmlTreeBuilderState.Initial // original / marked state
     
@@ -70,6 +72,7 @@ class HtmlTreeBuilder: TreeBuilder {
     private var allowsIncrementalScopeTracking: Bool = true
 
     private var stackTrackingDirty: Bool = true
+    private var stackForeignElementCount: Int = 0
     private var stackElementIds: Set<ObjectIdentifier> = []
     private var stackTagIdP: [Int] = []
     private var stackInScopeBoundary: [Int] = []
@@ -95,6 +98,7 @@ class HtmlTreeBuilder: TreeBuilder {
 
     
     private func resetParseState() {
+        templateModes.removeAll(keepingCapacity: true)
         _state = .Initial
         _originalState = .Initial
         baseUriSetFromDoc = false
@@ -119,6 +123,15 @@ class HtmlTreeBuilder: TreeBuilder {
         super.initialiseParse(input, baseUri, errors, settings)
         allowsIncrementalScopeTracking = type(of: settings) == ParseSettings.self && !settings.preservesTagCase()
         resetStackTracking()
+    }
+
+    func adjustedCurrentElement() -> Element? {
+        if fragmentParsing, stack.count == 1 { return contextElement }
+        return currentElement()
+    }
+
+    override func prepareTokeniserForRead() {
+        tokeniser.allowsCdata = (adjustedCurrentElement()?.namespace() ?? .html) != .html
     }
 
     override func initialiseParse(_ input: UnsafeBufferPointer<UInt8>, owner: AnyObject?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) {
@@ -154,7 +167,9 @@ class HtmlTreeBuilder: TreeBuilder {
             
             // initialise the tokeniser state:
             let contextTagName = context.tagNameNormalUTF8()
-            if TagSets.titleTextarea.contains(contextTagName) {
+            if context.namespace() != .html {
+                tokeniser.transition(TokeniserState.Data)
+            } else if TagSets.titleTextarea.contains(contextTagName) {
                 tokeniser.transition(TokeniserState.Rcdata)
             } else if TagSets.frames.contains(contextTagName) {
                 tokeniser.transition(TokeniserState.Rawtext)
@@ -171,6 +186,9 @@ class HtmlTreeBuilder: TreeBuilder {
                 }
             }
             
+            if context.tagNameNormal() == "template", context.namespace() == .html {
+                templateModes.append(.InTemplate)
+            }
             root = try Element(Tag.valueOf(UTF8Arrays.html, settings), baseUri)
             root?.treeBuilder = self
             try Validate.notNull(obj: root)
@@ -213,6 +231,9 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @discardableResult
     public override func process(_ token: Token)throws->Bool {
+        if shouldProcessForeign(token) {
+            return try HtmlTreeBuilderState.ForeignContent.process(token, self)
+        }
         if ignoreNextLineFeed {
             ignoreNextLineFeed = false
             if token.type == .Char {
@@ -523,7 +544,7 @@ class HtmlTreeBuilder: TreeBuilder {
         let current = currentElement()
         let currentTag = current?._tag
         let currentTagId = currentTag?.tagId ?? .none
-        let isScriptOrStyle = currentTagId == .script || currentTagId == .style
+        let isScriptOrStyle = current?.namespace() == .html && (currentTagId == .script || currentTagId == .style)
         let fosterInserts = isFosterInserts()
         if isBulkBuilding,
            !tracksSourceRanges,
@@ -684,7 +705,7 @@ class HtmlTreeBuilder: TreeBuilder {
         }
         
         // connect form controls to their form element
-        if let n = (node as? Element), n.tag().isFormListed() {
+        if let n = (node as? Element), n.tag().isFormListed(), !hasTemplateMode() {
             if constructingFragment, let formElement, formElement === fragmentContextForm {
                 pendingFragmentFormAssociations.append(n)
             } else {
@@ -757,11 +778,19 @@ class HtmlTreeBuilder: TreeBuilder {
     }
 
     @inline(__always)
+    private func useHtmlOnlyIncrementalStackTracking() -> Bool {
+        guard canUseIncrementalStackTracking else { return false }
+        rebuildStackTrackingIfNeeded()
+        return !hasTemplateMode() && stackForeignElementCount == 0
+    }
+
+    @inline(__always)
     private func resetStackTracking() {
         // A dirty cache also suppresses push/pop maintenance. Leave tracking
         // disabled outside trusted construction so unused stale positions
         // cannot accumulate during callback-driven or manual token streams.
         stackTrackingDirty = !canUseIncrementalStackTracking
+        stackForeignElementCount = 0
         stackElementIds.removeAll(keepingCapacity: true)
         stackTagIdP.removeAll(keepingCapacity: true)
         stackInScopeBoundary.removeAll(keepingCapacity: true)
@@ -820,6 +849,9 @@ class HtmlTreeBuilder: TreeBuilder {
         if allowDirty && stackTrackingDirty {
             return
         }
+        if element.namespace() != .html {
+            stackForeignElementCount &+= 1
+        }
         stackElementIds.insert(ObjectIdentifier(element))
         let tagId = element._tag.tagId
         if tagId != .none {
@@ -876,6 +908,9 @@ class HtmlTreeBuilder: TreeBuilder {
     private func updateStackTrackingOnPop(_ element: Element) {
         if stackTrackingDirty {
             return
+        }
+        if element.namespace() != .html {
+            stackForeignElementCount &-= 1
         }
         stackElementIds.remove(ObjectIdentifier(element))
         let tagId = element._tag.tagId
@@ -941,8 +976,7 @@ class HtmlTreeBuilder: TreeBuilder {
     /// or nil if none exists, in O(1) when incremental tracking is active.
     @inline(__always)
     func topNonLiBreakerSpecialElementAboveRoot() -> Element? {
-        if canUseIncrementalStackTracking {
-            rebuildStackTrackingIfNeeded()
+        if useHtmlOnlyIncrementalStackTracking() {
             if let topIdx = stackNonLiBreakerSpecialIndices.last, topIdx > 0 {
                 return stack[topIdx]
             }
@@ -969,7 +1003,7 @@ class HtmlTreeBuilder: TreeBuilder {
     /// element, or nil if a special element blocks it (or it is not on the stack).
     @inline(__always)
     func findAnyOtherEndTagTarget(_ name: [UInt8], tagId: Token.Tag.TagId? = nil) -> (found: Element?, hitSpecial: Bool) {
-        guard canUseIncrementalStackTracking else {
+        guard useHtmlOnlyIncrementalStackTracking() else {
             var i = stack.count
             while i > 0 {
                 i &-= 1
@@ -987,7 +1021,6 @@ class HtmlTreeBuilder: TreeBuilder {
             }
             return (nil, false)
         }
-        rebuildStackTrackingIfNeeded()
         let targetPos = lastTrackedStackPosition(for: name)
         let specialPos = stackSpecialIndices.last
         if let targetPos {
@@ -1215,11 +1248,11 @@ class HtmlTreeBuilder: TreeBuilder {
                 i &-= 1
                 let next = stack[i]
                 let tagId = next._tag.tagId
-                if tagId == .html || (tagId != .none && nodeNames.containsTagId(tagId)) {
+                if tagId == .html || next.tagNameNormal() == "template" || (tagId != .none && nodeNames.containsTagId(tagId)) {
                     return i
                 }
                 let nextName = next.nodeNameUTF8()
-                if nodeNames.contains(nextName) || nextName == UTF8Arrays.html {
+                if nodeNames.contains(nextName) || nextName == UTF8Arrays.html || nextName == TagSets.templateUTF8 {
                     return i
                 }
             }
@@ -1244,7 +1277,7 @@ class HtmlTreeBuilder: TreeBuilder {
             while i > 0 {
                 i &-= 1
                 let nextName = stack[i].nodeNameUTF8()
-                if nodeNames.contains(nextName) || nextName == UTF8Arrays.html {
+                if nodeNames.contains(nextName) || nextName == UTF8Arrays.html || nextName == TagSets.templateUTF8 {
                     return i
                 }
             }
@@ -1321,13 +1354,12 @@ class HtmlTreeBuilder: TreeBuilder {
     
     func resetInsertionMode() {
         guard !stack.isEmpty else { return }
-        if canUseIncrementalStackTracking {
-            rebuildStackTrackingIfNeeded()
+        if useHtmlOnlyIncrementalStackTracking() {
             if let pos = stackModeRelevantIndices.last, pos > 0 {
                 transitionForResetInsertionMode(stack[pos], last: false)
                 return
             }
-            let rootNode = contextElement!
+            let rootNode = contextElement ?? stack[0]
             transitionForResetInsertionMode(rootNode, last: true)
             return
         }
@@ -1337,7 +1369,7 @@ class HtmlTreeBuilder: TreeBuilder {
             if (pos == 0) {
                 last = true
                 //Validate node
-                node = contextElement!
+                node = contextElement ?? node
             }
             if transitionForResetInsertionMode(node, last: last) {
                 break
@@ -1348,6 +1380,10 @@ class HtmlTreeBuilder: TreeBuilder {
     @discardableResult
     @inline(__always)
     private func transitionForResetInsertionMode(_ node: Element, last: Bool) -> Bool {
+        if node.namespace() == .html && node.tagNameNormal() == "template" {
+            transition(templateModes.last ?? .InTemplate)
+            return true
+        }
         let tagId = node._tag.tagId
         switch tagId {
         case .select:
@@ -1376,7 +1412,10 @@ class HtmlTreeBuilder: TreeBuilder {
         case .table:
             transition(HtmlTreeBuilderState.InTable)
             return true
-        case .head, .body:
+        case .head:
+            transition(last ? .InBody : .InHead)
+            return true
+        case .body:
             transition(HtmlTreeBuilderState.InBody)
             return true
         case .frameset:
@@ -1401,6 +1440,10 @@ class HtmlTreeBuilder: TreeBuilder {
         while i > 0 {
             i &-= 1
             let el = stack[i]
+            if el.namespace() != .html {
+                if isForeignScopeBoundary(el) { return false }
+                continue
+            }
             let tagId = el._tag.tagId
             if tagId != .none {
                 if let targetTagId, tagId == targetTagId {
@@ -1436,7 +1479,12 @@ class HtmlTreeBuilder: TreeBuilder {
         var i = stack.count
         while i > 0 {
             i &-= 1
-            let elName = stack[i].nodeNameUTF8()
+            let el = stack[i]
+            if el.namespace() != .html {
+                if isForeignScopeBoundary(el) { return false }
+                continue
+            }
+            let elName = el.nodeNameUTF8()
             if targetNames.contains(elName) {
                 return true
             }
@@ -1456,6 +1504,10 @@ class HtmlTreeBuilder: TreeBuilder {
         while i > 0 {
             i &-= 1
             let el = stack[i]
+            if el.namespace() != .html {
+                if isForeignScopeBoundary(el) { return false }
+                continue
+            }
             let tagId = el._tag.tagId
             if tagId != .none {
                 if targetNames.containsTagId(tagId) {
@@ -1499,8 +1551,7 @@ class HtmlTreeBuilder: TreeBuilder {
     }
     
     func inScope(_ targetName: [UInt8], _ extras: ParsingStrings? = nil) throws -> Bool {
-        if extras == nil && canUseIncrementalStackTracking {
-            rebuildStackTrackingIfNeeded()
+        if extras == nil && useHtmlOnlyIncrementalStackTracking() {
             if let boundaryPos = stackInScopeBoundary.last {
                 guard let targetPos = lastTrackedStackPosition(for: targetName) else {
                     return false
@@ -1509,8 +1560,6 @@ class HtmlTreeBuilder: TreeBuilder {
             }
         }
         return try inSpecificScope(targetName, TagSets.inScope, extras)
-        // todo: in mathml namespace: mi, mo, mn, ms, mtext annotation-xml
-        // todo: in svg namespace: forignOjbect, desc, title
     }
 
     
@@ -1522,8 +1571,7 @@ class HtmlTreeBuilder: TreeBuilder {
     }
     
     func inListItemScope(_ targetName: [UInt8]) throws -> Bool {
-        if canUseIncrementalStackTracking {
-            rebuildStackTrackingIfNeeded()
+        if useHtmlOnlyIncrementalStackTracking() {
             let inScopePos = stackInScopeBoundary.last
             let listPos = stackListScopeBoundary.last
             let boundaryPos: Int?
@@ -1547,8 +1595,7 @@ class HtmlTreeBuilder: TreeBuilder {
         if targetName == UTF8Arrays.p {
             return try inButtonScopePFast()
         }
-        if canUseIncrementalStackTracking {
-            rebuildStackTrackingIfNeeded()
+        if useHtmlOnlyIncrementalStackTracking() {
             if let boundaryPos = stackTagIdButtonScopeBoundary.last {
                 guard let targetPos = lastTrackedStackPosition(for: targetName) else {
                     return false
@@ -1569,10 +1616,9 @@ class HtmlTreeBuilder: TreeBuilder {
         // Caller code can mutate open elements between manual tokens or from
         // custom settings callbacks during parsing. Consult the live stack
         // whenever this parse cannot guarantee exclusive ownership of its tags.
-        if !canUseIncrementalStackTracking {
+        if !useHtmlOnlyIncrementalStackTracking() {
             return try inScope(UTF8Arrays.p, TagSets.button)
         }
-        rebuildStackTrackingIfNeeded()
         if let lastBoundary = stackTagIdButtonScopeBoundary.last {
             guard let lastP = stackTagIdP.last else {
                 return false
@@ -1586,8 +1632,7 @@ class HtmlTreeBuilder: TreeBuilder {
     }
     
     func inTableScope(_ targetName: [UInt8]) throws -> Bool {
-        if canUseIncrementalStackTracking {
-            rebuildStackTrackingIfNeeded()
+        if useHtmlOnlyIncrementalStackTracking() {
             if let boundaryPos = stackTableScopeBoundary.last {
                 guard let targetPos = lastTrackedStackPosition(for: targetName) else {
                     return false
@@ -1691,16 +1736,9 @@ class HtmlTreeBuilder: TreeBuilder {
      */
     
     func generateImpliedEndTags(_ excludeTag: [UInt8]? = nil) {
-        // Is this correct? I get the sense that something is supposed to happen here
-        // even if excludeTag == nil. But the original code doesn't seem to do that. -GS
-        //
-        // while ((excludeTag != nil && !currentElement()!.nodeName().equals(excludeTag!)) &&
-        //    StringUtil.inString(currentElement()!.nodeName(), HtmlTreeBuilder.TagSearchEndTags)) {
-        //        pop()
-        // }
-        guard let excludeTag = excludeTag else { return }
+        let excludeTag = excludeTag ?? []
         let excludeTagId = Token.Tag.tagIdForBytes(excludeTag)
-        let top = currentElement()!
+        guard let top = currentElement() else { return }
         let topTagId = top._tag.tagId
         if let excludeTagId, topTagId != .none {
             if topTagId == excludeTagId { return }
@@ -1708,8 +1746,7 @@ class HtmlTreeBuilder: TreeBuilder {
             return
         }
         markStructuralChange(top)
-        while true {
-            let current = currentElement()!
+        while let current = currentElement() {
             let tagId = current._tag.tagId
             if let excludeTagId, tagId != .none {
                 guard tagId != excludeTagId else { return }
@@ -1728,8 +1765,7 @@ class HtmlTreeBuilder: TreeBuilder {
 
     
     func isSpecial(_ el: Element) -> Bool {
-        // todo: mathml's mi, mo, mn
-        // todo: svg's foreigObject, desc, title
+        if el.namespace() != .html { return isForeignScopeBoundary(el) }
         let tagId = el._tag.tagId
         if tagId != .none {
             return TagSets.special.containsTagId(tagId)
@@ -1782,7 +1818,7 @@ class HtmlTreeBuilder: TreeBuilder {
     
     private func isSameFormattingElement(_ a: Element, _ b: Element) -> Bool {
         // same if: same namespace, tag, and attributes. Element.equals only checks tag, might in future check children
-        guard a.nodeNameUTF8() == b.nodeNameUTF8() else {
+        guard a.nodeNameUTF8() == b.nodeNameUTF8(), a.namespace() == b.namespace() else {
             return false
         }
         let aAttrs = a.attributes
@@ -1793,7 +1829,6 @@ class HtmlTreeBuilder: TreeBuilder {
             return aEmpty && bEmpty
         }
         return aAttrs!.equals(o: bAttrs!)
-        // todo: namespaces
     }
     
     func reconstructFormattingElements() throws {
@@ -1908,6 +1943,12 @@ class HtmlTreeBuilder: TreeBuilder {
     }
     
     func insertInFosterParent(_ input: Node) throws {
+        // Fostered nodes belong to a newer template rather than the live table.
+        if let templateIndex = stack.lastIndex(where: { $0.namespace() == .html && $0.tagNameNormal() == "template" }),
+           templateIndex > (stack.lastIndex(where: { $0.namespace() == .html && $0.tagNameNormal() == "table" }) ?? -1) {
+            try stack[templateIndex].appendChild(input)
+            return
+        }
         let fosterParent: Element?
         let lastTable: Element? = getFromStack(UTF8Arrays.table)
         var isLastTableParent: Bool = false
