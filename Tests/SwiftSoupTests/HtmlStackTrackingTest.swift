@@ -44,8 +44,10 @@ final class HtmlStackTrackingTest: XCTestCase {
              #"<ul><li><p>a<li><p>b</ul><p>c</p>"#),
             (#"<button><table><tr><td><p>a</table></button><p>b<p>c"#,
              #"<button><table><tr><td><p>a</table></button><p>b</p><p>c</p>"#),
-            (#"<p>a<table><tr><td>b</td></tr></table>c<p>d"#,
+            (#"<!doctype html><p>a<table><tr><td>b</td></tr></table>c<p>d"#,
              #"<p>a</p><table><tr><td>b</td></tr></table>c<p>d</p>"#),
+            (#"<p>a<table><tr><td>b</td></tr></table>c<p>d"#,
+             #"<p>a<table><tr><td>b</td></tr></table>c</p><p>d</p>"#),
         ]
         for (html, expected) in cases {
             let document = try SwiftSoup.parse(html)
