@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* Extended escape mode no longer writes a character with an entity name that stands for two code points. With an ASCII charset, `≤` was escaped as `&nvle;` (≤ plus U+20D2) and `∩` as `&caps;` (∩ plus U+FE00), so the text changed when it was read back. 40 characters, mostly math symbols, now use a one-code-point name such as `&leq;` or `&cap;`. `EscapeMode.nameForCodepoint` no longer returns such names either.
 * Reject HTML and XML input that would require more than 512 open parsed elements. HTML also limits active formatting entries, including markers, to 512. Parsing reports `IllegalArgumentException`; fragment replacement leaves existing children and form associations intact when parsing fails.
 * `:lt(n)` no longer matches the element `select` was called on, like jsoup. `doc.select(":lt(1)")` no longer returns the document, and `div.select(":lt(1)")` no longer returns the div.
 * Avoid repeated paragraph-scope cache rebuilds while closing deeply nested HTML. Track every button-scope boundary, including `object`, `applet`, and `marquee`, and consult the live stack during manual processing or custom-settings callbacks.

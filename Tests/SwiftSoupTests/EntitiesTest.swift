@@ -72,6 +72,22 @@ class EntitiesTest: XCTestCase {
 		XCTAssertEqual(un, try Entities.unescape(text))
 	}
 
+	func testEscapeExtendedDoesNotUseMultiCodepointNames() throws {
+		// &nvle; is ≤ followed by U+20D2 and &caps; is ∩ followed by U+FE00, so they can't stand for ≤ or ∩ alone
+		let text: String = "a ≤ b ≥ c ∩ d ∪ e ⊂ f ∠ g"
+		let escaped: String = Entities.escape(text, OutputSettings().charset(.ascii).escapeMode(Entities.EscapeMode.extended))
+		XCTAssertEqual("a &leq; b &geq; c &cap; d &cup; e &subset; f &angle; g", escaped)
+		XCTAssertEqual(text, try Entities.unescape(escaped))
+	}
+
+	func testExtendedNameForCodepointDecodesToThatCodepoint() {
+		for value in 0...0x1FFFF {
+			guard let scalar = UnicodeScalar(value),
+				  let name = Entities.EscapeMode.extended.nameForCodepoint(scalar) else { continue }
+			XCTAssertEqual([scalar.value], Entities.getByName(name: name)?.unicodeScalars.map { $0.value }, "&\(name);")
+		}
+	}
+
 	func testnotMissingSupplementals() throws {
 		let text: String = "&npolint; &qfr;"
 		let un: String = "⨔ 𝔮"//+"\u{D835}\u{DD2E}" // 𝔮
