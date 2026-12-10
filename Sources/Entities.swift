@@ -248,7 +248,8 @@ public final class Entities: Sendable {
         /// The few entities that map to a multi-codepoint sequence go into multipoints.
         fileprivate let entitiesByName: [NamedCodepoint]
         
-        /// Array of entities in first-codepoint order.
+        /// Array of single-codepoint entities in codepoint order, used to pick a name when escaping.
+        /// Multi-codepoint names (like `nvle`, which is ≤ followed by U+20D2) are left out.
         fileprivate let entitiesByCodepoint: [NamedCodepoint]
         
         public static func == (left: EscapeMode, right: EscapeMode) -> Bool {
@@ -267,6 +268,8 @@ public final class Entities: Sendable {
             
             var entitiesByNameMap: [NamedCodepoint] = []
             entitiesByNameMap.reserveCapacity(size)
+            var singleCodepointEntities: [NamedCodepoint] = []
+            singleCodepointEntities.reserveCapacity(size)
             
             let equals = UTF8Arrays.equalSign
             let semicolon = UTF8Arrays.semicolon
@@ -288,17 +291,20 @@ public final class Entities: Sendable {
                 let _ = reader.consumeToSlice(newline).toArraySlice().toIntAscii(radix: codepointRadix) ?? 0
                 reader.advance()
                 
-                entitiesByNameMap.append(NamedCodepoint(scalar: UnicodeScalar(cp1)!, name: name))
+                let entity = NamedCodepoint(scalar: UnicodeScalar(cp1)!, name: name)
+                entitiesByNameMap.append(entity)
                 
                 if cp2 != empty {
                     multipoints[name] = [UnicodeScalar(cp1)!, UnicodeScalar(cp2)!]
+                } else {
+                    singleCodepointEntities.append(entity)
                 }
             }
             // Entities should start in name order, but better safe than sorry...
             entitiesByNameMap.sort() { a, b in a.name < b.name }
             
             self.entitiesByName = entitiesByNameMap
-            self.entitiesByCodepoint = entitiesByNameMap.sorted() { a, b in a.scalar < b.scalar }
+            self.entitiesByCodepoint = singleCodepointEntities.sorted() { a, b in a.scalar < b.scalar }
         }
         
         /// Only returns the first of potentially multiple codepoints
