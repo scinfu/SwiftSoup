@@ -231,14 +231,13 @@ public class XmlTreeBuilder: TreeBuilder {
 
     @inline(__always)
     private func insertNode(_ node: Node)throws {
-        if stack.isEmpty {
-            try doc.appendChild(node)
+        let parent: Element = stack.last ?? doc
+        if isBulkBuilding, node._parentNode == nil && node._detachedParentNode == nil {
+            node.setParentNodeBulk(parent)
+            parent.childNodes.append(node)
+            node.setSiblingIndex(parent.childNodes.count - 1)
         } else {
-            try currentElement()?.appendChild(node)
-        }
-        node.treeBuilder = self
-        if node.sourceBuffer == nil {
-            node.sourceBuffer = doc.sourceBuffer
+            try parent.appendChild(node)
         }
     }
     
@@ -259,7 +258,6 @@ public class XmlTreeBuilder: TreeBuilder {
         } else {
             el = Element(tag, baseUri, skipChildReserve: skipChildReserve)
         }
-        el.treeBuilder = self
         let elementDepth = stack.count
         let pushedXmlns = el.attributes.map { pushXmlnsDeclarations(from: $0, depth: elementDepth) } ?? false
         el.elementNamespace = resolveElementNamespace(for: el.tagNameUTF8())

@@ -91,15 +91,7 @@ extension Cleaner {
 			guard let parent else { return }
 			parent.childNodes.append(child)
 			child.setSiblingIndex(parent.childNodes.count - 1)
-			if let element = child as? Element {
-				let suppressed = element.suppressQueryIndexDirty
-				element.suppressQueryIndexDirty = true
-				child.parentNode = parent
-				element.suppressQueryIndexDirty = suppressed
-			} else {
-				child.parentNode = parent
-			}
-			child.treeBuilder = parent.treeBuilder
+			child.setParentNodeBulk(parent)
 		}
 
 		public func head(_ source: Node, _ depth: Int) throws {
@@ -156,9 +148,6 @@ extension Cleaner {
             destAttrs.addAll(incoming: enforcedAttrs)
 
             let dest = try Element(Tag.valueOf(sourceTag.utf8Array), sourceEl.getBaseUriUTF8(), destAttrs)
-            if let treeBuilder = sourceEl.treeBuilder {
-                dest.treeBuilder = treeBuilder
-            }
             return ElementMeta(dest, numDiscarded)
         }
 	}

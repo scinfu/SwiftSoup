@@ -76,7 +76,6 @@ final class FragmentSourceAppendTest: XCTestCase {
         let children: [Node] = [p, TextNode("末尾 &", ""), Comment(Array("comment".utf8), []), DataNode(Array("data".utf8), [])]
         for node in children {
             node.sourceRangeDirty = dirty
-            node.treeBuilder = builder // insertNode establishes this before appendChild.
             try append(node, to: parent, builder: builder, fast: fast)
         }
         return try observe(doc)

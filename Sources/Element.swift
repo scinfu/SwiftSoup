@@ -893,13 +893,12 @@ open class Element: Node {
     @inline(__always)
     public func appendChild(_ child: Node) throws -> Element {
         // was - Node#addChildren(child). short-circuits an array create and a loop.
-        let isBulkBuilding = treeBuilder?.isBulkBuilding == true
-        if isBulkBuilding, child.parentNode == nil {
+        let isBulkBuilding = isInBulkBuild()
+        if isBulkBuilding, child._parentNode == nil && child._detachedParentNode == nil {
             // Fast path for parser-owned nodes during bulk build.
-            child.treeBuilder = treeBuilder
-            child.parentNode = self
+            child.setParentNodeBulk(self)
         } else {
-            try reparentChild(child)
+            try reparentChildOwned(child)
         }
         childNodes.append(child)
         child.setSiblingIndex(childNodes.count - 1)
@@ -963,9 +962,6 @@ open class Element: Node {
     @inline(__always)
     internal func appendElement(_ tagName: [UInt8]) throws -> Element {
         let child: Element = Element(try Tag.valueOf(tagName), getBaseUriUTF8())
-        if let treeBuilder {
-            child.treeBuilder = treeBuilder
-        }
         try appendChild(child)
         return child
     }
@@ -987,9 +983,6 @@ open class Element: Node {
     @inline(__always)
     internal func prependElement(_ tagName: [UInt8]) throws -> Element {
         let child: Element = Element(try Tag.valueOf(tagName), getBaseUriUTF8())
-        if let treeBuilder {
-            child.treeBuilder = treeBuilder
-        }
         try prependChild(child)
         return child
     }
@@ -1106,10 +1099,16 @@ open class Element: Node {
     @inline(__always)
     public func empty() -> Element {
         guard !childNodes.isEmpty else { return self }
+        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
         markQueryIndexesDirty()
         // Retained children remain valid independent subtrees, not phantom
         // members of this element with obsolete sibling positions.
-        for child in childNodes { child.parentNode = nil }
+        for child in childNodes {
+            if let oldSourceBuffer {
+                child.preserveSourceBuffer(oldSourceBuffer)
+            }
+            child.parentNode = nil
+        }
         childNodes.removeAll()
         bumpTextMutationVersion()
         markSourceDirty()
@@ -2994,9 +2993,6 @@ open class Element: Node {
     public override func copy(with zone: NSZone? = nil) -> Any {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
-        if let treeBuilder {
-            clone.treeBuilder = treeBuilder
-        }
         return copy(clone: clone)
     }
     
@@ -3004,9 +3000,6 @@ open class Element: Node {
     public override func copy(parent: Node?) -> Node {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
-        if let treeBuilder {
-            clone.treeBuilder = treeBuilder
-        }
         return copy(clone: clone, parent: parent)
     }
 
@@ -3014,15 +3007,13 @@ open class Element: Node {
     override func copyForDeepClone(parent: Node?) -> Node {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
-        if let treeBuilder {
-            clone.treeBuilder = treeBuilder
-        }
         return copy(
             clone: clone,
             parent: parent,
             copyChildren: false,
             rebuildIndexes: false,
-            suppressQueryIndexDirty: true
+            suppressQueryIndexDirty: true,
+            isOwnedByParent: true
         )
     }
     
@@ -3068,7 +3059,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markQueryIndexesDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let el = node as? Element {
@@ -3090,7 +3081,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markTagQueryIndexDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let el = node as? Element {
@@ -3109,7 +3100,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markAttributeQueryIndexesDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let element = node as? Element {
@@ -3126,7 +3117,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markClassQueryIndexDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let el = node as? Element {
@@ -3140,7 +3131,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markIdQueryIndexDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let el = node as? Element {
@@ -3154,7 +3145,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markAttributeQueryIndexDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let el = node as? Element {
@@ -3168,7 +3159,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func markAttributeValueQueryIndexDirty() {
-        guard !(treeBuilder?.isBulkBuilding ?? false) else { return }
+        guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
             if let el = node as? Element {

@@ -233,6 +233,60 @@ internal extension Attributes {
     }
 
     @usableFromInline
+    func removeOwner(_ node: Node) {
+        if ownerNode === node {
+            ownerNode = nil
+            if var extra = additionalOwnerNodes {
+                additionalOwnerNodes = nil
+                while !extra.isEmpty {
+                    let candidate = extra.removeLast().value
+                    if let candidate, candidate !== node, candidate.attributes === self {
+                        ownerNode = candidate
+                        break
+                    }
+                }
+                if extra.isEmpty {
+                    additionalOwnerNodeIndex = nil
+                    additionalOwnerCleanupThreshold = 16
+                } else {
+                    additionalOwnerNodes = extra
+                    additionalOwnerNodeIndex = nil
+                    additionalOwnerCleanupThreshold = Swift.max(16, extra.count * 2)
+                }
+            }
+        } else if var extra = additionalOwnerNodes {
+            let nodeId = ObjectIdentifier(node)
+            if let slot = additionalOwnerNodeIndex?[nodeId], slot < extra.count {
+                if extra[slot].value == nil || extra[slot].value === node {
+                    let lastIndex = extra.count - 1
+                    if slot != lastIndex {
+                        let moved = extra[lastIndex]
+                        extra[slot] = moved
+                        if let movedNode = moved.value {
+                            additionalOwnerNodeIndex?[ObjectIdentifier(movedNode)] = slot
+                        }
+                    }
+                    extra.removeLast()
+                    additionalOwnerNodeIndex?.removeValue(forKey: nodeId)
+                }
+            } else {
+                extra.removeAll { reference in
+                    guard let existing = reference.value else { return true }
+                    return existing === node || existing.attributes !== self
+                }
+                additionalOwnerNodeIndex = nil
+            }
+            if extra.isEmpty {
+                additionalOwnerNodes = nil
+                additionalOwnerNodeIndex = nil
+                additionalOwnerCleanupThreshold = 16
+            } else {
+                additionalOwnerNodes = extra
+            }
+        }
+    }
+
+    @usableFromInline
     func notifyMutationOwners() {
         // Shared collections may outlive their nodes. Release expired observer
         // boxes and restore the single-owner fast path when the primary expires.

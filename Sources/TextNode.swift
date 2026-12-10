@@ -109,7 +109,7 @@ open class TextNode: Node {
         } catch {
 
         }
-        if treeBuilder?.isBulkBuilding != true {
+        if !isInBulkBuild() {
             bumpTextMutationVersion()
         }
         markSourceDirty()
@@ -188,7 +188,7 @@ open class TextNode: Node {
         } else {
             _textSlice = slice
         }
-        if treeBuilder?.isBulkBuilding != true {
+        if !isInBulkBuild() {
             bumpTextMutationVersion()
         }
         markSourceDirty()

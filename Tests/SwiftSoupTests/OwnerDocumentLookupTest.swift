@@ -145,6 +145,123 @@ final class OwnerDocumentLookupTest: XCTestCase {
         XCTAssertTrue(result.load() === document)
     }
 
+    func testRetainedChildAndAttributesClearBackReferencesOnParentDeinit() throws {
+        var retainedChild: Element?
+        var retainedGrandchild: Element?
+        var retainedAttrs: Attributes?
+        try autoreleasepool {
+            let doc = try SwiftSoup.parse(
+                "<html><body><div class=\"box\"><p id=\"p1\"><span>hi</span></p></div></body></html>",
+                "",
+                Parser.xmlParser()
+            )
+            let div = try XCTUnwrap(doc.select("div").first())
+            retainedAttrs = div.getAttributes()
+            retainedChild = try XCTUnwrap(doc.select("p").first())
+            retainedGrandchild = try XCTUnwrap(doc.select("span").first())
+            XCTAssertNotNil(retainedChild?.parentNode)
+            XCTAssertNotNil(retainedAttrs?.ownerNode)
+        }
+        XCTAssertNil(retainedChild?.parentNode)
+        XCTAssertTrue(retainedGrandchild?.parentNode === retainedChild)
+        XCTAssertNil(retainedAttrs?.ownerNode)
+        try retainedAttrs?.put("data-after", "ok")
+        XCTAssertEqual(retainedAttrs?.get(key: "data-after"), "ok")
+    }
+
+    func testDetachedCopyAndSetParentNodeDoNotDangleOnParentDeinit() throws {
+        var detachedCopy: Node?
+        var manuallyParented: Element?
+        try autoreleasepool {
+            let tempParent = try Element(Tag.valueOf("div"), "")
+            let source = try Element(Tag.valueOf("span"), "")
+            detachedCopy = source.copy(parent: tempParent)
+            XCTAssertTrue(detachedCopy?.parentNode === tempParent)
+
+            let child = try Element(Tag.valueOf("b"), "")
+            try child.setParentNode(tempParent)
+            XCTAssertTrue(child.parentNode === tempParent)
+            manuallyParented = child
+        }
+        XCTAssertNil(detachedCopy?.parentNode)
+        XCTAssertNil(manuallyParented?.parentNode)
+    }
+
+    func testTwoStepCrossDocumentMoveAndEmptyPreserveSourceBuffer() throws {
+        let sourceHTML = "<div><p data-k=\"orig\"><span>hello &amp; world</span></p></div>"
+        let targetHTML = "<section><article>XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</article></section>"
+
+        // 1. remove() then appendChild()
+        do {
+            let oldDoc = try SwiftSoup.parse(sourceHTML)
+            let newDoc = try SwiftSoup.parse(targetHTML)
+            newDoc.outputSettings().prettyPrint(pretty: false)
+            let paragraph = try XCTUnwrap(oldDoc.select("p").first())
+            let span = try XCTUnwrap(paragraph.select("span").first())
+            try paragraph.remove()
+            try XCTUnwrap(newDoc.body()).appendChild(paragraph)
+            XCTAssertEqual(span.sourceSliceUTF8().map { String(decoding: $0, as: UTF8.self) }, "<span>hello &amp; world</span>")
+            XCTAssertEqual(try span.outerHtml(), "<span>hello &amp; world</span>")
+        }
+
+        // 2. empty() then appendChild()
+        do {
+            let oldDoc = try SwiftSoup.parse(sourceHTML)
+            let newDoc = try SwiftSoup.parse(targetHTML)
+            newDoc.outputSettings().prettyPrint(pretty: false)
+            let div = try XCTUnwrap(oldDoc.select("div").first())
+            let paragraph = try XCTUnwrap(div.select("p").first())
+            let span = try XCTUnwrap(paragraph.select("span").first())
+            div.empty()
+            try XCTUnwrap(newDoc.body()).appendChild(paragraph)
+            XCTAssertEqual(span.sourceSliceUTF8().map { String(decoding: $0, as: UTF8.self) }, "<span>hello &amp; world</span>")
+        }
+
+        // 3. Elements.remove() batch detach then appendChild()
+        do {
+            let oldDoc = try SwiftSoup.parse(sourceHTML)
+            let newDoc = try SwiftSoup.parse(targetHTML)
+            newDoc.outputSettings().prettyPrint(pretty: false)
+            let ps = try oldDoc.select("p")
+            let paragraph = try XCTUnwrap(ps.first())
+            let span = try XCTUnwrap(paragraph.select("span").first())
+            try ps.remove()
+            try XCTUnwrap(newDoc.body()).appendChild(paragraph)
+            XCTAssertEqual(span.sourceSliceUTF8().map { String(decoding: $0, as: UTF8.self) }, "<span>hello &amp; world</span>")
+        }
+    }
+
+    func testDocumentDeinitPreservesSourceBufferAndClearsSelectorResultCache() throws {
+        let sourceHTML = "<div><section><p data-k=\"orig\"><span>hello &amp; world</span></p></section><aside>dead</aside></div>"
+        let targetHTML = "<main><article>XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</article></main>"
+
+        var retainedSpan: Element!
+        weak var weakDoc: Document?
+        weak var weakDeadSibling: Element?
+        weak var weakCachedSection: Element?
+        do {
+            let oldDoc = try SwiftSoup.parse(sourceHTML)
+            weakDoc = oldDoc
+            _ = try oldDoc.select("section")
+            _ = try oldDoc.select("section")
+            _ = try oldDoc.select("aside")
+            _ = try oldDoc.select("aside")
+            weakCachedSection = try oldDoc.select("section").first()
+            weakDeadSibling = try oldDoc.select("aside").first()
+            retainedSpan = try XCTUnwrap(oldDoc.select("span").first())
+        }
+        XCTAssertNil(weakDoc)
+        XCTAssertNil(weakDeadSibling, "Dead cached sibling must deallocate cleanly with Document")
+        XCTAssertNil(weakCachedSection, "Unretained cached ancestor must deallocate cleanly with Document")
+        XCTAssertNil(retainedSpan.parentNode)
+        XCTAssertEqual(retainedSpan.sourceSliceUTF8().map { String(decoding: $0, as: UTF8.self) }, "<span>hello &amp; world</span>")
+
+        let newDoc = try SwiftSoup.parse(targetHTML)
+        newDoc.outputSettings().prettyPrint(pretty: false)
+        try XCTUnwrap(newDoc.body()).appendChild(retainedSpan)
+        XCTAssertEqual(try retainedSpan.outerHtml(), "<span>hello &amp; world</span>")
+    }
+
     private final class RedirectElement: Element {
         var redirect: Document?
         override func ownerDocument() -> Document? { redirect }

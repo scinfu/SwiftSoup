@@ -261,11 +261,8 @@ final class StackOverflow463Test: XCTestCase {
         let document = try SwiftSoup.parse(source)
         document.outputSettings().prettyPrint(pretty: false)
         let paragraph = try XCTUnwrap(document.select("p").first())
-        let builder = TreeBuilder()
-        builder.doc = document
-        builder.isBulkBuilding = true
-        paragraph.treeBuilder = builder
-        defer { builder.isBulkBuilding = false }
+        document.isBulkBuilding = true
+        defer { document.isBulkBuilding = false }
         try paragraph.attr("data-state", "changed")
         // Bulk parsing suppresses dirty propagation, keeping the source reusable.
         XCTAssertEqual(try document.outerHtml(), source)
@@ -290,24 +287,22 @@ final class StackOverflow463Test: XCTestCase {
                         node.sourceRangeDirty = false
                     }
                     document.dirtySourceRoots.removeAll()
-                    let builder = TreeBuilder()
-                    builder.doc = document
-                    builder.isBulkBuilding = bulkBuilding
-                    boundary.treeBuilder = builder
-                    defer { builder.isBulkBuilding = false }
+                    document.isBulkBuilding = bulkBuilding
+                    defer { document.isBulkBuilding = false }
                     boundary.sourceRangeDirty = alreadyDirty
                     leaf.markSourceDirty(force: force, registerDirtyRoot: register)
                     // Parsing retains its guards: bulk building suppresses
                     // non-forced marks and forced marks stop at dirty ancestors.
                     // Outside parsing, mutations must cross dirty ancestors.
-                    let reachesRoot = (force || !bulkBuilding) && (!force || !alreadyDirty)
-                    XCTAssertTrue(leaf.sourceRangeDirty)
-                    XCTAssertEqual(boundary.sourceRangeDirty, alreadyDirty || force || !bulkBuilding)
+                    let propagates = force || !bulkBuilding
+                    let reachesRoot = propagates && (!force || !alreadyDirty)
+                    XCTAssertEqual(leaf.sourceRangeDirty, propagates)
+                    XCTAssertEqual(boundary.sourceRangeDirty, alreadyDirty || propagates)
                     XCTAssertEqual(ancestor.sourceRangeDirty, reachesRoot)
                     XCTAssertEqual(document.sourceRangeDirty, reachesRoot)
                     let roots = document.currentDirtySourceRoots()
-                    XCTAssertEqual(roots.count, register ? 1 : 0)
-                    if register { XCTAssertTrue(roots.first === leaf) }
+                    XCTAssertEqual(roots.count, (propagates && register) ? 1 : 0)
+                    if propagates && register { XCTAssertTrue(roots.first === leaf) }
                 }
             }
         }

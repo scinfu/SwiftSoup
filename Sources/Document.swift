@@ -38,6 +38,9 @@ open class Document: Element {
     
     @usableFromInline
     internal var parsedAsXml: Bool = false
+    /// True while a parser is bulk-appending directly into this document.
+    @usableFromInline
+    internal var isBulkBuilding: Bool = false
     internal var fragmentParseSettings: ParseSettings = .htmlDefault
     
     @usableFromInline
@@ -97,13 +100,13 @@ open class Document: Element {
         let body = Element(bodyTag, baseUri, skipChildReserve: true)
 
         html.childNodes = [head, body]
-        head.parentNode = html
+        head.setParentNodeBulk(html)
         head.setSiblingIndex(0)
-        body.parentNode = html
+        body.setParentNodeBulk(html)
         body.setSiblingIndex(1)
 
         doc.childNodes = [html]
-        html.parentNode = doc
+        html.setParentNodeBulk(doc)
         html.setSiblingIndex(0)
         
         return doc
@@ -123,7 +126,7 @@ open class Document: Element {
      - returns: `head`
      */
     public func head() -> Element? {
-        if treeBuilder?.isBulkBuilding != true {
+        if !isBulkBuilding {
             shellCacheLock.lock()
             if isHeadCacheValid {
                 let cached = cachedHeadElement
@@ -146,7 +149,7 @@ open class Document: Element {
      - returns: `body`
      */
     public func body() -> Element? {
-        if treeBuilder?.isBulkBuilding != true {
+        if !isBulkBuilding {
             shellCacheLock.lock()
             if isBodyCacheValid {
                 let cached = cachedBodyElement
@@ -201,11 +204,7 @@ open class Document: Element {
      - returns: new element
      */
     public func createElement(_ tagName: String) throws -> Element {
-        let el = try Element(Tag.valueOf(tagName.utf8Array, ParseSettings.preserveCase), self.getBaseUriUTF8())
-        if let treeBuilder {
-            el.treeBuilder = treeBuilder
-        }
-        return el
+        return try Element(Tag.valueOf(tagName.utf8Array, ParseSettings.preserveCase), self.getBaseUriUTF8())
     }
 
     /**

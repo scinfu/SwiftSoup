@@ -46,7 +46,6 @@ extension HtmlTreeBuilder {
         let tag = try Tag.valueOf(name, ParseSettings.preserveCase)
         let element = Element(tag, baseUri, start._attributes ?? Attributes())
         element.elementNamespace = namespace
-        element.treeBuilder = self
         if namespace == .svg, let attributes = element.getAttributes() {
             for attribute in attributes.asList() {
                 let key = attribute.getKey()
