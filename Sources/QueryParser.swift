@@ -21,7 +21,7 @@ public class QueryParser {
     nonisolated(unsafe)
     private static var cacheInstance: (any QueryParserCache)? = DefaultCache()
     
-    private static let maxRecursiveSelectorDepth = 128
+    private static let maxRecursiveSelectorDepth = 80
 
     private var tq: TokenQueue
     private var query: String

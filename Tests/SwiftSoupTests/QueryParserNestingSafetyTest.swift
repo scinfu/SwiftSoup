@@ -32,7 +32,7 @@ final class QueryParserNestingSafetyTest: XCTestCase {
 
     func testSupportedNestingBoundaryStillParsesAndMatchesOnSmallStack() {
         let done = DispatchSemaphore(value: 0)
-        let query = nestedNotSelector(128)
+        let query = nestedNotSelector(80)
         let thread = Thread {
             defer { done.signal() }
             do {
@@ -56,7 +56,7 @@ final class QueryParserNestingSafetyTest: XCTestCase {
         QueryParser.cache = QueryParser.DefaultCache(limit: .count(512))
         defer { QueryParser.cache = previous }
 
-        let inner = nestedNotSelector(128)
+        let inner = nestedNotSelector(80)
         _ = try QueryParser.parse(inner)
         XCTAssertThrowsError(try QueryParser.parse(":not(" + inner + ")")) { error in
             guard case Exception.Error(type: .SelectorParseException, Message: _) = error else {
