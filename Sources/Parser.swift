@@ -225,8 +225,7 @@ public class Parser {
                 body.childNodes.reserveCapacity(nodeList.count)
                 var i = 0
                 for node in nodeList {
-                    node.parentNode = body
-                    node.treeBuilder = body.treeBuilder
+                    node.setParentNodeBulk(body)
                     node.setSiblingIndex(i)
                     body.childNodes.append(node)
                     i &+= 1

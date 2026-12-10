@@ -167,7 +167,7 @@ open class DataNode: Node {
         } else {
             rawDataSlice = slice
         }
-        if attributes == nil && treeBuilder?.isBulkBuilding != true { bumpTextMutationVersion() }
+        if attributes == nil && !isInBulkBuild() { bumpTextMutationVersion() }
         markSourceDirty()
     }
 
@@ -210,11 +210,22 @@ open class DataNode: Node {
     @discardableResult
     @inline(__always)
     open func setWholeData(_ data: String) -> DataNode {
+        return setWholeDataUTF8(data.utf8Array)
+    }
+
+    /**
+     Set the data contents of this node from UTF-8 bytes without bridging through `String`.
+     - parameter data: unencoded UTF-8 data
+     - returns: this node, for chaining
+     */
+    @discardableResult
+    @inline(__always)
+    open func setWholeDataUTF8(_ data: [UInt8]) -> DataNode {
         rawDataSlice = nil
         rawDataSlices = nil
         rawDataSlicesCount = 0
         do {
-            try ensureAttributesForWrite().put(DataNode.DATA_KEY, data.utf8Array)
+            try ensureAttributesForWrite().put(DataNode.DATA_KEY, data)
         } catch {}
         markSourceDirty()
         return self

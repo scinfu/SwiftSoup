@@ -180,4 +180,11 @@ final class DataTraversalTest: XCTestCase {
         XCTAssertEqual(original.nodeNameUTF8(), Array("#data".utf8))
     }
 
+    func testSetWholeDataUTF8UpdatesDataWithoutStringBridging() throws {
+        let node = DataNode("initial".utf8Array, [])
+        node.setWholeDataUTF8("updated 日本".utf8Array)
+        XCTAssertEqual(node.getWholeDataUTF8(), Array("updated 日本".utf8))
+        XCTAssertEqual(node.getWholeData(), "updated 日本")
+    }
+
 }

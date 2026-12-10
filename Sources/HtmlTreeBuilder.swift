@@ -190,7 +190,6 @@ class HtmlTreeBuilder: TreeBuilder {
                 templateModes.append(.InTemplate)
             }
             root = try Element(Tag.valueOf(UTF8Arrays.html, settings), baseUri)
-            root?.treeBuilder = self
             try Validate.notNull(obj: root)
             try ensureCanOpenElement()
             try doc.appendChild(root!)
@@ -440,7 +439,6 @@ class HtmlTreeBuilder: TreeBuilder {
         } else {
             el = Element(tag, baseUri, skipChildReserve: isBulkBuilding)
         }
-        el.treeBuilder = self
         markStructuralChange(el)
         try insert(el)
         return el
@@ -557,8 +555,7 @@ class HtmlTreeBuilder: TreeBuilder {
                 return
             }
             let node = TextNode(slice: slice, baseUri: baseUri)
-            node.treeBuilder = self
-            node.parentNode = current
+            node.setParentNodeBulk(current)
             current.childNodes.append(node)
             node.setSiblingIndex(current.childNodes.count - 1)
             return
@@ -658,11 +655,7 @@ class HtmlTreeBuilder: TreeBuilder {
         if tracksSourceRanges, let range = characterToken.sourceRange {
             node.setSourceRange(range, complete: true)
         }
-        if tracksSourceRanges, node.sourceBuffer == nil {
-            node.sourceBuffer = doc.sourceBuffer
-        }
-        node.treeBuilder = self
-        if let current, !fosterInserts, isBulkBuilding, node.parentNode == nil {
+        if let current, !fosterInserts, isBulkBuilding, node._parentNode == nil && node._detachedParentNode == nil {
             if !tracksSourceRanges,
                let textNode = node as? TextNode,
                let lastText = current.childNodes.last as? TextNode {
@@ -671,9 +664,9 @@ class HtmlTreeBuilder: TreeBuilder {
                 return
             }
             current.childNodes.append(node)
-            node.parentNode = current
+            node.setParentNodeBulk(current)
             node.setSiblingIndex(current.childNodes.count - 1)
-        } else if fragmentParsing, !fosterInserts, let current, node.parentNode == nil {
+        } else if fragmentParsing, !fosterInserts, let current, node._parentNode == nil && node._detachedParentNode == nil {
             appendFragmentNode(node, to: current)
         } else {
             try current?.appendChild(node) // doesn't use insertNode, because we don't foster these; and will always have a stack.
@@ -683,25 +676,21 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @inlinable
     internal func insertNode(_ node: Node) throws {
-        node.treeBuilder = self
         // if the stack hasn't been set up yet, elements (doctype, comments) go into the doc
         if stack.isEmpty {
             try doc.appendChild(node)
         } else if (isFosterInserts()) {
             try insertInFosterParent(node)
         } else if let current = currentElement() {
-            if isBulkBuilding, node.parentNode == nil {
-                node.parentNode = current
+            if isBulkBuilding, node._parentNode == nil && node._detachedParentNode == nil {
+                node.setParentNodeBulk(current)
                 current.childNodes.append(node)
                 node.setSiblingIndex(current.childNodes.count - 1)
-            } else if fragmentParsing, node.parentNode == nil {
+            } else if fragmentParsing, node._parentNode == nil && node._detachedParentNode == nil {
                 appendFragmentNode(node, to: current)
             } else {
                 try current.appendChild(node)
             }
-        }
-        if tracksSourceRanges, node.sourceBuffer == nil {
-            node.sourceBuffer = doc.sourceBuffer
         }
         
         // connect form controls to their form element
@@ -723,14 +712,10 @@ class HtmlTreeBuilder: TreeBuilder {
             // ancestors again: each has already been dirtied on insertion.
             // No query indexes are built during the fragment parser loop.
             element.markQueryIndexesDirty()
-            let suppressed = element.suppressQueryIndexDirty
-            element.suppressQueryIndexDirty = true
-            node.parentNode = parent
-            element.suppressQueryIndexDirty = suppressed
+            node.setParentNodeBulk(parent)
         } else {
-            node.parentNode = parent
+            node.setOwnedParentNode(parent)
         }
-        node.treeBuilder = parent.treeBuilder
         parent.childNodes.append(node)
         node.setSiblingIndex(parent.childNodes.count - 1)
         if constructingFragment, doc.sourceRangeDirty,
@@ -746,7 +731,7 @@ class HtmlTreeBuilder: TreeBuilder {
         }
         // After fragment construction, manual token processing must obey the
         // same text-predicate invalidation contract as public appendChild.
-        if !constructingFragment && parent.treeBuilder?.isBulkBuilding != true {
+        if !constructingFragment && !parent.isInBulkBuild() {
             parent.bumpTextMutationVersion()
         }
     }

@@ -25,7 +25,12 @@ open class Node: Equatable, Hashable {
     var baseUri: [UInt8]?
     @usableFromInline
     var attributes: Attributes? {
-        didSet { attributes?.addOwner(self) }
+        didSet {
+            if oldValue !== attributes {
+                oldValue?.removeOwner(self)
+                attributes?.addOwner(self)
+            }
+        }
     }
 
     @inline(__always)
@@ -51,27 +56,73 @@ open class Node: Equatable, Hashable {
     internal var sourceBuffer: SourceBuffer? = nil
     
     @usableFromInline
-    weak var parentNode: Node? {
+    internal unowned(unsafe) var _parentNode: Node? = nil
+
+    /// Weak fallback used only when a node has a parent pointer without being
+    /// owned in `parent.childNodes` (e.g. `copy(parent:)` or standalone `setParentNode`).
+    @usableFromInline
+    internal weak var _detachedParentNode: Node? = nil
+
+    @usableFromInline
+    var parentNode: Node? {
         @inline(__always)
-        didSet {
-            guard let element = self as? Element, oldValue !== parentNode else { return }
+        get { _parentNode ?? _detachedParentNode }
+        @inline(__always)
+        set {
+            let oldValue = _parentNode ?? _detachedParentNode
+            _parentNode = nil
+            _detachedParentNode = newValue
+            guard let element = self as? Element, oldValue !== newValue else { return }
             if element.suppressQueryIndexDirty {
                 return
             }
-            if element.treeBuilder?.isBulkBuilding == true {
+            if element.isInBulkBuild() {
                 return
             }
             element.markQueryIndexesDirty()
         }
     }
+
+    /// Sets parent for a node that is owned by `parent.childNodes` (guaranteed to be
+    /// cleared on `removeChild`/`replaceChild`/`tearDownChildNodesIteratively`).
+    @inline(__always)
+    @usableFromInline
+    internal func setOwnedParentNode(_ parent: Node) {
+        let oldValue = _parentNode ?? _detachedParentNode
+        _detachedParentNode = nil
+        _parentNode = parent
+        guard let element = self as? Element, oldValue !== parent else { return }
+        if element.suppressQueryIndexDirty {
+            return
+        }
+        if element.isInBulkBuild() {
+            return
+        }
+        element.markQueryIndexesDirty()
+    }
+
+    /// Fast bulk-build parent assignment that avoids `didSet` invalidation overhead.
+    /// Caller must ensure `parent.childNodes` owns `self`.
+    @inline(__always)
+    @usableFromInline
+    internal func setParentNodeBulk(_ parent: Node) {
+        _detachedParentNode = nil
+        _parentNode = parent
+    }
+
+    @inline(__always)
+    @usableFromInline
+    internal func isInBulkBuild() -> Bool {
+        var current: Node = self
+        while let parent = current._parentNode ?? current._detachedParentNode {
+            current = parent
+        }
+        return (current as? Document)?.isBulkBuilding == true
+    }
     
     /// Text cache versioning for the root of a tree (Document or standalone root Element).
     @usableFromInline
     internal var textMutationVersion: Int = 0
-    
-    /// Reference back to the parser that built this node (for bulk-build flag checks)
-    @usableFromInline
-    weak var treeBuilder: TreeBuilder?
     
     @usableFromInline
     var childNodes: [Node]
@@ -116,7 +167,7 @@ open class Node: Equatable, Hashable {
         if !skipChildReserve && self is Element || self is DocumentType {
             childNodes.reserveCapacity(32)
         }
-        self.baseUri = baseUri.trim()
+        self.baseUri = baseUri.isEmpty ? baseUri : baseUri.trim()
         self.attributes = attributes
         attributes.addOwner(self)
     }
@@ -130,7 +181,7 @@ open class Node: Equatable, Hashable {
         if !skipChildReserve && self is Element || self is DocumentType {
             childNodes.reserveCapacity(32)
         }
-        self.baseUri = baseUri.trim()
+        self.baseUri = baseUri.isEmpty ? baseUri : baseUri.trim()
         self.attributes = attributes
         attributes?.addOwner(self)
     }
@@ -143,7 +194,7 @@ open class Node: Equatable, Hashable {
         if !skipChildReserve && self is Element || self is DocumentType {
             childNodes.reserveCapacity(32)
         }
-        self.baseUri = baseUri.trim()
+        self.baseUri = baseUri.isEmpty ? baseUri : baseUri.trim()
         self.attributes = nil
     }
     
@@ -179,14 +230,33 @@ open class Node: Equatable, Hashable {
     /// never nests. Nodes still referenced elsewhere are left fully intact, so
     /// this is behaviourally identical to the default recursive release.
     private func tearDownChildNodesIteratively() {
+        attributes?.removeOwner(self)
+        (self as? Element)?.selectorResultCache = nil
         if childNodes.isEmpty { return }
+        let docSourceBuffer = (self is Document) ? self.sourceBuffer : nil
         var stack = childNodes
         childNodes.removeAll(keepingCapacity: false)
+        for child in stack {
+            if child._parentNode === self {
+                child._parentNode = nil
+            }
+        }
         while !stack.isEmpty {
             var node = stack.removeLast()
-            if isKnownUniquelyReferenced(&node) && !node.childNodes.isEmpty {
-                stack.append(contentsOf: node.childNodes)
-                node.childNodes.removeAll(keepingCapacity: false)
+            if isKnownUniquelyReferenced(&node) {
+                node.attributes?.removeOwner(node)
+                (node as? Element)?.selectorResultCache = nil
+                if !node.childNodes.isEmpty {
+                    for child in node.childNodes {
+                        if child._parentNode === node {
+                            child._parentNode = nil
+                        }
+                    }
+                    stack.append(contentsOf: node.childNodes)
+                    node.childNodes.removeAll(keepingCapacity: false)
+                }
+            } else if let docSourceBuffer {
+                node.preserveSourceBuffer(docSourceBuffer)
             }
             // `node` leaves scope here: if it was uniquely held it deinits now,
             // with an already-empty `childNodes`, so no recursion occurs.
@@ -565,6 +635,9 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     @usableFromInline
     internal func markSourceDirty(force: Bool = false, registerDirtyRoot: Bool) {
+        if !force, isInBulkBuild() {
+            return
+        }
         var node: Node? = self
         var shouldRegisterDirtyRoot = registerDirtyRoot
         while let current = node {
@@ -576,14 +649,11 @@ open class Node: Equatable, Hashable {
                 // Parser-synthesized nodes (e.g. an implied tbody) can be dirty
                 // beneath clean, source-ranged ancestors. Mutations must keep
                 // walking so those ancestors cannot replay stale source bytes.
-                if force || current.treeBuilder?.isBulkBuilding == true {
+                if force {
                     return
                 }
                 node = current.parentNode
                 continue
-            }
-            if !force, current.treeBuilder?.isBulkBuilding == true {
-                return
             }
             current.sourceRangeDirty = true
             if shouldRegisterDirtyRoot {
@@ -833,10 +903,60 @@ open class Node: Equatable, Hashable {
     }
     
     @inline(__always)
+    @usableFromInline
+    internal func preserveSourceBuffer(_ sourceBuffer: SourceBuffer) {
+        var stack: [Node] = [self]
+        while let current = stack.popLast() {
+            if current.sourceBuffer == nil, current.sourceRange != nil {
+                current.sourceBuffer = sourceBuffer
+            }
+            if !current.childNodes.isEmpty {
+                stack.append(contentsOf: current.childNodes)
+            }
+        }
+    }
+
+    @inline(__always)
+    @usableFromInline
+    internal func physicalOwnerDocument() -> Document? {
+        var current: Node? = self
+        while let node = current {
+            if let doc = node as? Document {
+                return doc
+            }
+            current = node._parentNode ?? node._detachedParentNode
+        }
+        return nil
+    }
+
+    @inline(__always)
+    @usableFromInline
+    internal func preserveSourceBufferBeforeDetachment(from parent: Node) {
+        guard let oldSourceBuffer = parent.physicalOwnerDocument()?.sourceBuffer else {
+            return
+        }
+        preserveSourceBuffer(oldSourceBuffer)
+    }
+
+    @inline(__always)
+    @usableFromInline
+    internal func preserveSourceBufferAcrossDocumentAdoption(to newParent: Node) {
+        guard let oldDoc = physicalOwnerDocument(),
+              let oldSourceBuffer = oldDoc.sourceBuffer else {
+            return
+        }
+        if let newDoc = newParent.physicalOwnerDocument(), oldDoc === newDoc {
+            return
+        }
+        preserveSourceBuffer(oldSourceBuffer)
+    }
+
+    @inline(__always)
     public func setParentNode(_ parentNode: Node) throws {
         try parentNode.validateChildInsertion(self)
-        if (self.parentNode != nil) {
-            try self.parentNode?.removeChild(self)
+        if let oldParent = self.parentNode {
+            preserveSourceBufferAcrossDocumentAdoption(to: parentNode)
+            try oldParent.removeChild(self, preserveSourceBufferOnDetachment: false)
         }
         self.parentNode = parentNode
     }
@@ -847,13 +967,15 @@ open class Node: Equatable, Hashable {
         try Validate.notNull(obj: input)
         guard out !== input else { return }
         try validateChildInsertion(input)
-        if (input.parentNode != nil) {
-            try input.parentNode?.removeChild(input)
+        if let inputParent = input.parentNode {
+            input.preserveSourceBufferAcrossDocumentAdoption(to: self)
+            try inputParent.removeChild(input, preserveSourceBufferOnDetachment: false)
         }
+        out.preserveSourceBufferBeforeDetachment(from: self)
         
         let index: Int = out.siblingIndex
         childNodes[index] = input
-        input.parentNode = self
+        input.setOwnedParentNode(self)
         input.setSiblingIndex(index)
         out.parentNode = nil
         markSourceDirty()
@@ -867,7 +989,15 @@ open class Node: Equatable, Hashable {
     
     @inlinable
     public func removeChild(_ out: Node) throws {
+        try removeChild(out, preserveSourceBufferOnDetachment: true)
+    }
+
+    @usableFromInline
+    internal func removeChild(_ out: Node, preserveSourceBufferOnDetachment: Bool) throws {
         try Validate.isTrue(val: out.parentNode === self)
+        if preserveSourceBufferOnDetachment {
+            out.preserveSourceBufferBeforeDetachment(from: self)
+        }
         let index: Int = out.siblingIndex
         childNodes.remove(at: index)
         reindexChildren(index)
@@ -963,8 +1093,12 @@ open class Node: Equatable, Hashable {
                 groupedByParent[pid]!.append(child)
             }
         }
+        let targetDoc = physicalOwnerDocument()
         for oldParent in parentsOrder {
             guard let group = groupedByParent[ObjectIdentifier(oldParent)] else { continue }
+            let oldParentBulk = oldParent.isInBulkBuild()
+            let oldDoc = oldParent.physicalOwnerDocument()
+            let preserveBuffer: SourceBuffer? = (oldDoc != nil && oldDoc !== targetDoc) ? oldDoc?.sourceBuffer : nil
             var removedIds = Set<ObjectIdentifier>()
             removedIds.reserveCapacity(group.count)
             var minIndex = oldParent.childNodes.count
@@ -974,13 +1108,16 @@ open class Node: Equatable, Hashable {
                 if child.siblingIndex < minIndex {
                     minIndex = child.siblingIndex
                 }
+                if let preserveBuffer {
+                    child.preserveSourceBuffer(preserveBuffer)
+                }
                 if let childEl = child as? Element {
                     hadElement = true
                     let prevSuppress = childEl.suppressQueryIndexDirty
                     childEl.suppressQueryIndexDirty = true
                     childEl.parentNode = nil
                     childEl.suppressQueryIndexDirty = prevSuppress
-                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                    if !prevSuppress && !oldParentBulk {
                         childEl.isTagQueryIndexDirty = true
                         childEl.tagQueryIndexIsComplete = false
                         childEl.isClassQueryIndexDirty = true
@@ -1010,7 +1147,7 @@ open class Node: Equatable, Hashable {
             if hadElement, let oldEl = oldParent as? Element {
                 oldEl.markQueryIndexesDirty()
             }
-            if oldParent.treeBuilder?.isBulkBuilding != true {
+            if !oldParentBulk {
                 oldParent.textMutationRoot().textMutationVersion &+= removedIds.count
             }
         }
@@ -1021,6 +1158,7 @@ open class Node: Equatable, Hashable {
         guard !children.isEmpty else { return }
         // Validate the whole batch before detaching any input from its current tree.
         try validateChildInsertionBatch(children)
+        let selfBulk = isInBulkBuild()
         if canBatchReparent(children) {
             batchDetachFromCurrentParents(children)
             let startIndex = childNodes.count
@@ -1030,10 +1168,8 @@ open class Node: Equatable, Hashable {
                 if let childEl = child as? Element {
                     addedElement = true
                     let prevSuppress = childEl.suppressQueryIndexDirty
-                    childEl.suppressQueryIndexDirty = true
-                    childEl.parentNode = self
-                    childEl.suppressQueryIndexDirty = prevSuppress
-                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                    childEl.setParentNodeBulk(self)
+                    if !prevSuppress && !selfBulk {
                         childEl.isTagQueryIndexDirty = true
                         childEl.tagQueryIndexIsComplete = false
                         childEl.isClassQueryIndexDirty = true
@@ -1043,9 +1179,8 @@ open class Node: Equatable, Hashable {
                         childEl.invalidateSelectorResultCache()
                     }
                 } else {
-                    child.parentNode = self
+                    child.setParentNodeBulk(self)
                 }
-                child.treeBuilder = self.treeBuilder
                 child.setSiblingIndex(startIndex + offset)
                 child.markSourceDirty()
             }
@@ -1053,19 +1188,19 @@ open class Node: Equatable, Hashable {
                 selfEl.markQueryIndexesDirty()
             }
             markSourceDirty()
-            if treeBuilder?.isBulkBuilding != true {
+            if !selfBulk {
                 bumpTextMutationVersion()
             }
             return
         }
         for child in children {
-            try reparentChild(child)
+            try reparentChildOwned(child)
             childNodes.append(child)
             child.setSiblingIndex(childNodes.count - 1)
             child.markSourceDirty()
         }
         markSourceDirty()
-        if treeBuilder?.isBulkBuilding != true {
+        if !selfBulk {
             bumpTextMutationVersion()
         }
     }
@@ -1080,6 +1215,7 @@ open class Node: Equatable, Hashable {
         try Validate.isTrue(val: index >= 0 && index <= childNodes.count, msg: "Insert position out of bounds.")
         guard !children.isEmpty else { return }
         try validateChildInsertionBatch(children)
+        let selfBulk = isInBulkBuild()
         if canBatchReparent(children) {
             var adjustedIndex = index
             for input in children where input.parentNode === self && input.siblingIndex < index {
@@ -1092,10 +1228,8 @@ open class Node: Equatable, Hashable {
                 if let childEl = input as? Element {
                     addedElement = true
                     let prevSuppress = childEl.suppressQueryIndexDirty
-                    childEl.suppressQueryIndexDirty = true
-                    childEl.parentNode = self
-                    childEl.suppressQueryIndexDirty = prevSuppress
-                    if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                    childEl.setParentNodeBulk(self)
+                    if !prevSuppress && !selfBulk {
                         childEl.isTagQueryIndexDirty = true
                         childEl.tagQueryIndexIsComplete = false
                         childEl.isClassQueryIndexDirty = true
@@ -1105,9 +1239,8 @@ open class Node: Equatable, Hashable {
                         childEl.invalidateSelectorResultCache()
                     }
                 } else {
-                    input.parentNode = self
+                    input.setParentNodeBulk(self)
                 }
-                input.treeBuilder = self.treeBuilder
             }
             reindexChildren(adjustedIndex)
             for input in children {
@@ -1117,7 +1250,7 @@ open class Node: Equatable, Hashable {
                 selfEl.markQueryIndexesDirty()
             }
             markSourceDirty()
-            if treeBuilder?.isBulkBuilding != true {
+            if !selfBulk {
                 bumpTextMutationVersion()
             }
             return
@@ -1129,13 +1262,13 @@ open class Node: Equatable, Hashable {
             if input.parentNode === self && input.siblingIndex < insertionIndex {
                 insertionIndex -= 1
             }
-            try reparentChild(input)
+            try reparentChildOwned(input)
             childNodes.insert(input, at: insertionIndex)
             reindexChildren(insertionIndex)
             input.markSourceDirty()
         }
         markSourceDirty()
-        if treeBuilder?.isBulkBuilding != true {
+        if !selfBulk {
             bumpTextMutationVersion()
         }
     }
@@ -1144,8 +1277,18 @@ open class Node: Equatable, Hashable {
     public func reparentChild(_ child: Node) throws {
         // setParentNode validates before removing the old parent link.
         try child.setParentNode(self)
-        // propagate builder reference for bulk-append checks
-        child.treeBuilder = self.treeBuilder
+    }
+
+    /// Reparents a child that the caller immediately inserts into `self.childNodes`.
+    @inline(__always)
+    @usableFromInline
+    internal func reparentChildOwned(_ child: Node) throws {
+        try validateChildInsertion(child)
+        if let oldParent = child.parentNode {
+            child.preserveSourceBufferAcrossDocumentAdoption(to: self)
+            try oldParent.removeChild(child, preserveSourceBufferOnDetachment: false)
+        }
+        child.setOwnedParentNode(self)
     }
 
     @inline(__always)
@@ -1223,8 +1366,12 @@ open class Node: Equatable, Hashable {
             for node in nodes { try node.remove() }
             return
         }
+        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
         var removedCount = 0
         for node in nodes where node.parentNode === self {
+            if let oldSourceBuffer {
+                node.preserveSourceBuffer(oldSourceBuffer)
+            }
             if ascending { node.siblingIndex -= removedCount }
             node.parentNode = nil
             removedCount += 1
@@ -1309,6 +1456,8 @@ open class Node: Equatable, Hashable {
             versionBumps += promotedCount == 0 ? 1 : (promotedCount + 2)
         }
 
+        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let selfBulk = isInBulkBuild()
         var rebuilt: [Node] = []
         rebuilt.reserveCapacity((childNodes.count - firstIndex) - targetIds.count + totalPromoted)
         for idx in firstIndex..<childNodes.count {
@@ -1316,13 +1465,17 @@ open class Node: Equatable, Hashable {
             if targetIds.contains(ObjectIdentifier(current)) {
                 let promoted = current.childNodes
                 current.childNodes.removeAll(keepingCapacity: false)
+                if let oldSourceBuffer {
+                    current.preserveSourceBuffer(oldSourceBuffer)
+                }
                 if let currentEl = current as? Element {
                     let prevSuppress = currentEl.suppressQueryIndexDirty
                     currentEl.suppressQueryIndexDirty = true
                     currentEl.parentNode = nil
                     currentEl.suppressQueryIndexDirty = prevSuppress
-                    if !prevSuppress && currentEl.treeBuilder?.isBulkBuilding != true {
+                    if !prevSuppress && !selfBulk {
                         currentEl.isTagQueryIndexDirty = true
+                        currentEl.tagQueryIndexIsComplete = false
                         currentEl.isClassQueryIndexDirty = true
                         currentEl.isIdQueryIndexDirty = true
                         currentEl.isAttributeQueryIndexDirty = true
@@ -1335,11 +1488,10 @@ open class Node: Equatable, Hashable {
                 for child in promoted {
                     if let childEl = child as? Element {
                         let prevSuppress = childEl.suppressQueryIndexDirty
-                        childEl.suppressQueryIndexDirty = true
-                        childEl.parentNode = self
-                        childEl.suppressQueryIndexDirty = prevSuppress
-                        if !prevSuppress && childEl.treeBuilder?.isBulkBuilding != true {
+                        childEl.setParentNodeBulk(self)
+                        if !prevSuppress && !selfBulk {
                             childEl.isTagQueryIndexDirty = true
+                            childEl.tagQueryIndexIsComplete = false
                             childEl.isClassQueryIndexDirty = true
                             childEl.isIdQueryIndexDirty = true
                             childEl.isAttributeQueryIndexDirty = true
@@ -1347,9 +1499,8 @@ open class Node: Equatable, Hashable {
                             childEl.invalidateSelectorResultCache()
                         }
                     } else {
-                        child.parentNode = self
+                        child.setParentNodeBulk(self)
                     }
-                    child.treeBuilder = self.treeBuilder
                     child.markSourceDirty()
                     rebuilt.append(child)
                 }
@@ -1405,15 +1556,7 @@ open class Node: Equatable, Hashable {
             let current = childNodes[idx]
             if before, let batch = insertionsByIndex[idx] {
                 for child in batch {
-                    if let childEl = child as? Element {
-                        let prevSuppress = childEl.suppressQueryIndexDirty
-                        childEl.suppressQueryIndexDirty = true
-                        childEl.parentNode = self
-                        childEl.suppressQueryIndexDirty = prevSuppress
-                    } else {
-                        child.parentNode = self
-                    }
-                    child.treeBuilder = self.treeBuilder
+                    child.setParentNodeBulk(self)
                     child.markSourceDirty()
                     rebuilt.append(child)
                 }
@@ -1421,15 +1564,7 @@ open class Node: Equatable, Hashable {
             rebuilt.append(current)
             if !before, let batch = insertionsByIndex[idx] {
                 for child in batch {
-                    if let childEl = child as? Element {
-                        let prevSuppress = childEl.suppressQueryIndexDirty
-                        childEl.suppressQueryIndexDirty = true
-                        childEl.parentNode = self
-                        childEl.suppressQueryIndexDirty = prevSuppress
-                    } else {
-                        child.parentNode = self
-                    }
-                    child.treeBuilder = self.treeBuilder
+                    child.setParentNodeBulk(self)
                     child.markSourceDirty()
                     rebuilt.append(child)
                 }
@@ -1815,7 +1950,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     func copyForDeepClone(parent: Node?) -> Node {
         let clone = Node(skipChildReserve: !hasChildNodes())
-        return copy(clone: clone, parent: parent, copyChildren: false, rebuildIndexes: false, suppressQueryIndexDirty: true)
+        return copy(clone: clone, parent: parent, copyChildren: false, rebuildIndexes: false, suppressQueryIndexDirty: true, isOwnedByParent: true)
     }
     
     public func copy(clone: Node) -> Node {
@@ -1878,12 +2013,17 @@ open class Node: Equatable, Hashable {
         parent: Node?,
         copyChildren: Bool,
         rebuildIndexes: Bool,
-        suppressQueryIndexDirty: Bool
+        suppressQueryIndexDirty: Bool,
+        isOwnedByParent: Bool = false
     ) -> Node {
         if suppressQueryIndexDirty, let element = clone as? Element {
             element.suppressQueryIndexDirty = true
         }
-        clone.parentNode = parent // can be nil, to create an orphan split
+        if let parent, isOwnedByParent {
+            clone.setOwnedParentNode(parent)
+        } else {
+            clone.parentNode = parent // can be nil, to create an orphan split
+        }
         if suppressQueryIndexDirty, let element = clone as? Element {
             element.suppressQueryIndexDirty = false
         }

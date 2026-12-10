@@ -1201,7 +1201,6 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             }
 
                             let replacement: Element = try Element(Tag.valueOf(node!.nodeNameUTF8(), ParseSettings.preserveCase), tb.getBaseUri())
-                            replacement.treeBuilder = tb
                             // case will follow the original node (so honours ParseSettings)
                             try tb.replaceActiveFormattingElement(node!, replacement)
                             try tb.replaceOnStack(node!, replacement)
@@ -1238,7 +1237,6 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         } else {
                             adopter = Element(formatEl!.tag(), tb.getBaseUri(), skipChildReserve: tb.isBulkBuilding)
                         }
-                        adopter.treeBuilder = tb
                         let furthest = furthestBlock!
                         if !furthest.childNodes.isEmpty {
                             // Bulk-transfer children in O(M) instead of repeated index-0
@@ -1252,11 +1250,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                                 let child = movedChildren[index]
                                 child.setSiblingIndex(index)
                                 if isBulkBuilding {
-                                    child.treeBuilder = tb
-                                    child.parentNode = adopter
+                                    child.setParentNodeBulk(adopter)
                                 } else {
-                                    child.parentNode = adopter
-                                    child.treeBuilder = tb
+                                    child.setOwnedParentNode(adopter)
                                     child.markSourceDirty()
                                 }
                                 if child is Element {
