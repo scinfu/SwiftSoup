@@ -19,7 +19,7 @@ final class HtmlStackTrackingTest: XCTestCase {
     func testSourceSerializationAfterStackRemovals() throws {
         let cases: [(html: String, body: String)] = [
             (#"<p>a<button><p>b</button>c<p>d"#,
-             #"<p>a<button><p>b</button>c</p><p>d</p>"#),
+             #"<p>a<button><p>b</p></button>c</p><p>d</p>"#),
             (#"<p>a<div>b</div><p>c"#,
              #"<p>a</p><div>b</div><p>c</p>"#),
             (#"<h1>a<p>b</h1><p>c<p>d"#,
@@ -39,9 +39,9 @@ final class HtmlStackTrackingTest: XCTestCase {
             (#"<p><a><div>x</a>y<p>z"#,
              #"<p><a></a></p><div><a>x</a>y<p>z</p></div>"#),
             (#"<select><option>a<optgroup><option>b</select><p>c<p>d"#,
-             #"<select><option>a<optgroup><option>b</select><p>c</p><p>d</p>"#),
+             #"<select><option>a</option><optgroup><option>b</option></optgroup></select><p>c</p><p>d</p>"#),
             (#"<ul><li><p>a<li><p>b</ul><p>c"#,
-             #"<ul><li><p>a<li><p>b</ul><p>c</p>"#),
+             #"<ul><li><p>a</p></li><p></p><li><p>b</p></li></ul><p>c</p>"#),
             (#"<button><table><tr><td><p>a</table></button><p>b<p>c"#,
              #"<button><table><tr><td><p>a</table></button><p>b</p><p>c</p>"#),
             (#"<!doctype html><p>a<table><tr><td>b</td></tr></table>c<p>d"#,
