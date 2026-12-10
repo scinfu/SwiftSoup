@@ -268,12 +268,27 @@ open class TextNode: Node {
         let current = getWholeTextUTF8()
         try Validate.isTrue(val: utf8Offset <= current.count,
                             msg: "Split UTF-8 offset must not exceed the byte count")
-        guard let head = String(bytes: current[..<utf8Offset], encoding: .utf8),
-              let tail = String(bytes: current[utf8Offset...], encoding: .utf8) else {
+        guard let head = Self.decodeValidatedUTF8(current[..<utf8Offset]),
+              let tail = Self.decodeValidatedUTF8(current[utf8Offset...]) else {
             throw Exception.Error(type: ExceptionType.IllegalArgumentException,
                                   Message: "Split UTF-8 offset must separate valid Unicode scalar sequences")
         }
         return try splitText(head: head, tail: tail)
+    }
+
+    private static func decodeValidatedUTF8(_ bytes: ArraySlice<UInt8>) -> String? {
+        var decoder = UTF8()
+        var iterator = bytes.makeIterator()
+        while true {
+            switch decoder.decode(&iterator) {
+            case .scalarValue:
+                continue
+            case .emptyInput:
+                return String(decoding: bytes, as: UTF8.self)
+            case .error:
+                return nil
+            }
+        }
     }
 
     private func splitText(head: String, tail: String) throws -> TextNode {

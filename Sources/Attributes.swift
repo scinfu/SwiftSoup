@@ -1411,21 +1411,18 @@ open class Attributes: NSCopying {
             hasValue = true
             valueSlice = ByteSlice.fromArray(bytes)
         }
-        let keyLower = keySlice.lowercased()
-        let isImplicitBoolean = {
-            switch attr.value {
-            case .none: return true
-            default: return false
-            }
-        }()
-        let isBoolean = isImplicitBoolean || Attribute.booleanAttributes.contains(keyLower)
-
         var shouldCollapse = false
-        if out.syntax() == OutputSettings.Syntax.html && isBoolean {
-            if !hasValue {
-                shouldCollapse = true
-            } else if let valueSlice {
-                shouldCollapse = valueSlice.isEmpty
+        if out.syntax() == OutputSettings.Syntax.html {
+            let emptyOrMissingValue = !hasValue || (valueSlice?.isEmpty ?? false)
+            if emptyOrMissingValue {
+                let isImplicitBoolean: Bool
+                switch attr.value {
+                case .none: isImplicitBoolean = true
+                default: isImplicitBoolean = false
+                }
+                if isImplicitBoolean || Attribute.booleanAttributes.contains(keySlice.lowercased()) {
+                    shouldCollapse = true
+                }
             }
         }
 

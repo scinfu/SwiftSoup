@@ -774,4 +774,12 @@ class HtmlParserTest: XCTestCase {
             XCTAssertNotNil(doc.body(), "Failed on variant \(i): \(html)")
         }
     }
+
+    func testUnclosedChildMarksClosedContainerDirtyUnderSourceTracking() throws {
+        let parser = Parser.htmlParser().settings(ParseSettings(false, false, true))
+        let doc = try parser.parseInput("<div id='outer'><span>text</div>", "")
+        doc.outputSettings().prettyPrint(pretty: false)
+        let outer = try XCTUnwrap(doc.getElementById("outer"))
+        XCTAssertEqual(try outer.outerHtml(), "<div id=\"outer\"><span>text</span></div>")
+    }
 }

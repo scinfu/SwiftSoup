@@ -1137,13 +1137,14 @@ class HtmlTreeBuilder: TreeBuilder {
     
     func popStackToClose(_ elName: [UInt8]) {
         if let index = lastIndexOfStackName(elName) {
-            if tracksSourceRanges,
+            if index == stack.count - 1,
+               tracksSourceRanges,
                let endTag = currentToken as? Token.EndTag,
                let endRange = endTag.sourceRange,
                let endName = endTag.normalName(),
                endName == elName {
                 stack[index].setSourceRangeEnd(endRange.end)
-            } else if (currentToken as? Token.EndTag)?.sourceRange == nil {
+            } else if index < stack.count - 1 || (currentToken as? Token.EndTag)?.sourceRange == nil {
                 markStructuralChange(stack[index])
             }
             truncateStack(to: index)
@@ -1161,7 +1162,7 @@ class HtmlTreeBuilder: TreeBuilder {
                let endName = endTag.normalName(),
                endName == stack[index].nodeNameUTF8() {
                 stack[index].setSourceRangeEnd(endRange.end)
-            } else if (currentToken as? Token.EndTag)?.sourceRange == nil {
+            } else if index < stack.count - 1 || (currentToken as? Token.EndTag)?.sourceRange == nil {
                 markStructuralChange(stack[index])
             }
             truncateStack(to: index)
