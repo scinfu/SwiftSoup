@@ -2377,19 +2377,8 @@ enum TokeniserState: TokeniserStateProtocol {
                     return true
                 }
                 if b == TokeniserStateVars.slashByte {
-                    var j = i &+ 1
-                    while j < r.end {
-                        let c = r.input[j]
-                        if c == TokeniserStateVars.tabByte ||
-                            c == TokeniserStateVars.newLineByte ||
-                            c == TokeniserStateVars.carriageReturnByte ||
-                            c == TokeniserStateVars.formFeedByte ||
-                            c == TokeniserStateVars.spaceByte {
-                            j &+= 1
-                            continue
-                        }
-                        break
-                    }
+                    // Only "/>" self-closes; "/ >" is a stray "/" and is left to the state machine.
+                    let j = i &+ 1
                     if j < r.end, r.input[j] == TokeniserStateVars.greaterThanByte {
                         t.tagPending._selfClosing = true
                         r.pos = j &+ 1

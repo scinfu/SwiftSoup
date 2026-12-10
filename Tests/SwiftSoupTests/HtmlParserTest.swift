@@ -478,6 +478,17 @@ class HtmlParserTest: XCTestCase {
 		XCTAssertEqual("<a href=\"/\">link</a>", try doc.body()!.html())
 	}
 
+	func testSolidusFollowedBySpaceIsNotSelfClosing() throws {
+		// "/" only marks a self-closing tag when ">" comes right after it, so <div/ > is the same as <div>
+		for h in ["<div/ >One</div>", "<div / >One</div>", "<div/\n>One</div>", "<span/ >One</span>", "<foo/\t>One</foo>"] {
+			let doc = try SwiftSoup.parse(h)
+			XCTAssertEqual("One", try doc.body()!.child(0).text(), h)
+		}
+		// a "/" right before ">" still closes the tag
+		let doc = try SwiftSoup.parse("<foo />One")
+		XCTAssertEqual("", try doc.body()!.child(0).text())
+	}
+
 	func testHandlesMultiClosingBody() throws {
 		let h = "<body><p>Hello</body><p>there</p></body></body></html><p>now"
 		let doc: Document = try SwiftSoup.parse(h)
