@@ -278,4 +278,20 @@ class XmlTreeBuilderTest: XCTestCase {
         _ = try SwiftSoup.parse(html)
     }
 
+    func testMalformedXmlDeclarationWithoutTrailingDelimiterPreservesAttributes() throws {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"><root/>"
+        let doc = try SwiftSoup.parse(xml, "", Parser.xmlParser())
+        guard let decl = doc.childNode(0) as? XmlDeclaration else {
+            return XCTFail("Expected XmlDeclaration, got \(type(of: doc.childNode(0)))")
+        }
+        XCTAssertEqual(decl.name(), "xml")
+        XCTAssertEqual(try decl.attr("version"), "1.0")
+        XCTAssertEqual(try decl.attr("encoding"), "UTF-8")
+    }
+
+    func testEmptyXmlDeclarationDelimitersStayBogusComment() throws {
+        let doc = try SwiftSoup.parse("<??><root/>", "", Parser.xmlParser())
+        XCTAssertTrue(doc.childNode(0) is Comment)
+    }
+
 }
