@@ -12,7 +12,7 @@ import Foundation
  * Parses a CSS selector into an Evaluator tree.
  */
 public class QueryParser {
-    private static let AttributeEvals: [String]  = ["=", "!=", "^=", "$=", "*=", "~="]
+    private static let AttributeEvals: [String]  = ["=", "!=", "^=", "$=", "*=", "~=", "|="]
 
     /// Mutex lock for the cache instance.
     private static let cacheMutex = Mutex()
@@ -231,6 +231,8 @@ public class QueryParser {
         } else {
             if (cq.matchChomp("=")) {
                 evals.append(try Evaluator.AttributeWithValue(key, cq.remainder()))
+            } else if (cq.matchChomp("|=")) {
+                evals.append(try Evaluator.AttributeWithValueDashMatch(key, cq.remainder()))
             } else if (cq.matchChomp("!=")) {
                 evals.append(try Evaluator.AttributeWithValueNot(key, cq.remainder()))
             } else if (cq.matchChomp("^=")) {
