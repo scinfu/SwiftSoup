@@ -9,6 +9,131 @@ import XCTest
 import SwiftSoup
 
 class FormElementTest: XCTestCase {
+	private func controlIDs(_ document: Document, _ selector: String) throws -> [String] {
+		let form = try XCTUnwrap(document.select(selector).first() as? FormElement)
+		return form.elements().map { $0.id() }
+	}
+
+	func testExplicitFormOwnerOverridesAncestryInTreeOrder() throws {
+		let html = """
+			<input id=before form=b>
+			<form id=a><input id=implicit><button id=override form=b></button>
+			<input id=missing form=unknown><input id=empty form=""></form>
+			<form id=b><select id=inside></select><input id=same form=b><input id=last></form>
+			<textarea id=after form=b></textarea>
+			"""
+		for document in [try SwiftSoup.parse(html), try Parser.parseBodyFragment(html, "")] {
+			XCTAssertEqual(try controlIDs(document, "#a"), ["implicit"])
+			XCTAssertEqual(try controlIDs(document, "#b"), ["before", "override", "inside", "same", "last", "after"])
+		}
+	}
+
+	func testFormReferenceRequiresFirstExactIDToBeAForm() throws {
+		let html = """
+			<div id=taken></div><form id=taken class=shadowed></form>
+			<form id=Owner class=first></form><form id=Owner class=second></form>
+			<input form=taken><input form=owner><input form=" Owner "><input id=match FORM=Owner>
+			"""
+		let document = try Parser.htmlParser().settings(.preserveCase).parseInput(html, "")
+		XCTAssertEqual(try controlIDs(document, ".shadowed"), [])
+		XCTAssertEqual(try controlIDs(document, ".first"), ["match"])
+		XCTAssertEqual(try controlIDs(document, ".second"), [])
+	}
+
+	func testFormOwnersIgnoreTemplateContentsAndForeignControls() throws {
+		let document = try SwiftSoup.parse("""
+			<template><div id=f></div><input form=f id=inert></template>
+			<form id=f><svg><input id=foreign /></svg><input id=live></form>
+			<input id=external form=f>
+			""")
+		XCTAssertEqual(try controlIDs(document, "form"), ["live", "external"])
+	}
+
+	func testClonedFormUsesControlsFromItsOwnDocument() throws {
+		let original = try SwiftSoup.parse("<input form=f id=x><form id=f><input id=y></form>")
+		let clone = try XCTUnwrap(original.copy() as? Document)
+		let form = try XCTUnwrap(clone.select("form").first() as? FormElement)
+		XCTAssertEqual(form.elements().map { $0.id() }, ["x", "y"])
+		XCTAssertTrue(form.elements().first() === (try clone.getElementById("x")))
+	}
+
+	func testExplicitOwnerDoesNotRetainAnAncestorControl() throws {
+		weak var releasedForm: FormElement?
+		do {
+			let document = try SwiftSoup.parse("<fieldset form=f><form id=f></form></fieldset>")
+			let form = try XCTUnwrap(document.select("form").first() as? FormElement)
+			let fieldset = try XCTUnwrap(document.select("fieldset").first())
+			XCTAssertTrue(form.elements().first() === fieldset)
+			releasedForm = form
+		}
+		XCTAssertNil(releasedForm)
+	}
+
+	func testAppendedControlsResolveAgainstDestinationOnlyForDOMEdits() throws {
+		let document = try SwiftSoup.parse("<form id=a></form><form id=b></form>")
+		let host = try XCTUnwrap(document.getElementById("a"))
+		let fragment = try Parser.parseFragment("<input id=detached form=b>", host, [])
+		XCTAssertEqual(fragment.count, 1)
+		XCTAssertEqual(try controlIDs(document, "#b"), [])
+
+		try host.append("<input id=first><input id=other form=b><input id=second form=a><input id=third>")
+		XCTAssertEqual(try controlIDs(document, "#a"), ["first", "second", "third"])
+		XCTAssertEqual(try controlIDs(document, "#b"), ["other"])
+	}
+
+	func testReusedParserResolvesDecodedFormIDsWithinEachDocument() throws {
+		let parser = Parser.htmlParser().settings(ParseSettings(false, false, false))
+		let first = try parser.parseInput("<input id=x form='a&amp;b'><form id='a&#38;b'></form>", "")
+		let second = try parser.parseInput("<form id='a&amp;b'></form><input id=y form='a&amp;b'>", "")
+		XCTAssertEqual(try controlIDs(first, "form"), ["x"])
+		XCTAssertEqual(try controlIDs(second, "form"), ["y"])
+	}
+
+	func testExternalControlsFollowDocumentOrderAfterInsertion() throws {
+		let document = try SwiftSoup.parse("<form id=f><input id=inside></form><input id=after form=f>")
+		let form = try XCTUnwrap(document.select("form").first() as? FormElement)
+		try form.before("<input id=before form=f>")
+		try form.prepend("<input id=first form=f>")
+		let expected = ["before", "first", "inside", "after"]
+		XCTAssertEqual(try controlIDs(document, "form"), expected)
+		let clone = try XCTUnwrap(document.copy() as? Document)
+		XCTAssertEqual(try controlIDs(clone, "form"), expected)
+	}
+
+	func testReplacingAFormDoesNotBindNewControlsToTheRemovedForm() throws {
+		let document = try SwiftSoup.parse("<div id=host><form id=f></form></div>")
+		let outgoing = try XCTUnwrap(document.getElementById("f") as? FormElement)
+		let host = try XCTUnwrap(document.getElementById("host"))
+		try host.html("<input id=new form=f>")
+		XCTAssertNil(outgoing.parent())
+		XCTAssertTrue(outgoing.elements().isEmpty())
+		try host.append("<form id=f></form>")
+		XCTAssertEqual(try controlIDs(document, "form"), ["new"])
+	}
+
+	func testChangingFormAndIDAttributesUpdatesOwnership() throws {
+		let document = try SwiftSoup.parse("<form id=a><input id=x></form><form id=b></form>")
+		let control = try XCTUnwrap(document.getElementById("x"))
+		let second = try XCTUnwrap(document.getElementById("b") as? FormElement)
+		try control.attr("form", "b")
+		XCTAssertEqual(try controlIDs(document, "#a"), [])
+		XCTAssertEqual(second.elements().map { $0.id() }, ["x"])
+		try second.attr("id", "c")
+		XCTAssertTrue(second.elements().isEmpty())
+		try control.removeAttr("form")
+		XCTAssertEqual(try controlIDs(document, "#a"), ["x"])
+	}
+
+	func testManualAssociationsKeepOrderAndDuplicatesAlongsideExplicitControls() throws {
+		let document = try SwiftSoup.parse("<input form=f id=x><form id=f></form><input id=y form=other><input id=z>")
+		let form = try XCTUnwrap(document.select("form").first() as? FormElement)
+		let y = try XCTUnwrap(document.getElementById("y"))
+		let z = try XCTUnwrap(document.getElementById("z"))
+		form.addElement(z).addElement(y).addElement(z)
+		XCTAssertEqual(try controlIDs(document, "#f"), ["x", "z", "y", "z"])
+		let clone = try XCTUnwrap(document.copy() as? Document)
+		XCTAssertEqual(try controlIDs(clone, "#f"), ["x", "z", "y", "z"])
+	}
 
 	func testHasAssociatedControls() throws {
 		//"button", "fieldset", "input", "keygen", "object", "output", "select", "textarea"
