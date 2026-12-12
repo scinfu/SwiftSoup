@@ -308,6 +308,9 @@ open class Element: Node {
         case mathml = "http://www.w3.org/1998/Math/MathML"
     }
     @usableFromInline internal var elementNamespace: Namespace = .html
+    // XHTML has the HTML namespace even when parsed as XML. Retain that
+    // distinction for detached elements and copies without an owner document.
+    internal var usesXMLAttributeNames = false
     public func namespace() -> Namespace { elementNamespace }
     
     @usableFromInline
@@ -621,6 +624,15 @@ open class Element: Node {
         }
         return try String(decoding: attr(attributeKey.utf8Array), as: UTF8.self)
     }
+
+    /// HTML reads are ASCII case-insensitive. Write through the same key
+    /// without changing how new attributes or XML names are spelled.
+    private func attributeKeyForWrite(_ key: [UInt8]) -> [UInt8] {
+        guard elementNamespace == .html, !usesXMLAttributeNames, let attributes,
+              attributes.hasUppercaseKeys || Attributes.containsAsciiUppercase(key),
+              ownerDocument()?.parsedAsXml != true else { return key }
+        return attributes.existingKeyIgnoringCase(key) ?? key
+    }
     
     /**
      Set an attribute value on this element. If this element already has an attribute with the
@@ -631,8 +643,7 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open override func attr(_ attributeKey: [UInt8], _ attributeValue: [UInt8]) throws -> Element {
-        _ = ensureAttributes()
-        try super.attr(attributeKey, attributeValue)
+        try super.attr(attributeKeyForWrite(attributeKey), attributeValue)
         return self
     }
     
@@ -645,18 +656,14 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open override func attr(_ attributeKey: String, _ attributeValue: String) throws -> Element {
-        _ = ensureAttributes()
-        if let lookup = UTF8Arrays.attributeLookup[attributeKey] {
-            try super.attr(lookup, attributeValue.utf8Array)
-            return self
-        }
-        try super.attr(attributeKey.utf8Array, attributeValue.utf8Array)
+        let key = UTF8Arrays.attributeLookup[attributeKey] ?? attributeKey.utf8Array
+        try super.attr(attributeKeyForWrite(key), attributeValue.utf8Array)
         return self
     }
     
     /**
-     Set a boolean attribute value on this element. Setting to `e` sets the attribute value to "" and
-     marks the attribute as boolean so no value is written out. Setting to `e` removes the attribute
+     Set a boolean attribute value on this element. Setting to `true` sets the attribute value to "" and
+     marks the attribute as boolean so no value is written out. Setting to `false` removes the attribute
      with the same key if it exists.
      
      - parameter attributeKey: the attribute key
@@ -667,15 +674,14 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open func attr(_ attributeKey: [UInt8], _ attributeValue: Bool) throws -> Element {
-        _ = ensureAttributes()
-        try attributes?.put(attributeKey, attributeValue)
+        try ensureAttributes().put(attributeKeyForWrite(attributeKey), attributeValue)
         markSourceDirty()
         return self
     }
     
     /**
-     Set a boolean attribute value on this element. Setting to `e` sets the attribute value to "" and
-     marks the attribute as boolean so no value is written out. Setting to `e` removes the attribute
+     Set a boolean attribute value on this element. Setting to `true` sets the attribute value to "" and
+     marks the attribute as boolean so no value is written out. Setting to `false` removes the attribute
      with the same key if it exists.
      
      - parameter attributeKey: the attribute key
@@ -686,15 +692,8 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open func attr(_ attributeKey: String, _ attributeValue: Bool) throws -> Element {
-        _ = ensureAttributes()
-        if let lookup = UTF8Arrays.attributeLookup[attributeKey] {
-            try attributes?.put(lookup, attributeValue)
-            markSourceDirty()
-            return self
-        }
-        try attributes?.put(attributeKey.utf8Array, attributeValue)
-        markSourceDirty()
-        return self
+        let key = UTF8Arrays.attributeLookup[attributeKey] ?? attributeKey.utf8Array
+        return try attr(key, attributeValue)
     }
     
     /**
@@ -2662,7 +2661,7 @@ open class Element: Node {
     @discardableResult
     public func classNames(_ classNames: OrderedSet<String>) throws -> Element {
         _ = ensureAttributes()
-        try attributes?.put(Element.classString, StringUtil.join(classNames, sep: " ").utf8Array)
+        try attributes?.put(attributeKeyForWrite(Element.classString), StringUtil.join(classNames, sep: " ").utf8Array)
         return self
     }
 
@@ -2682,7 +2681,7 @@ open class Element: Node {
             }
             joined.append(contentsOf: className)
         }
-        try attributes?.put(Element.classString, joined)
+        try attributes?.put(attributeKeyForWrite(Element.classString), joined)
     }
     
     /**
@@ -2993,6 +2992,7 @@ open class Element: Node {
     public override func copy(with zone: NSZone? = nil) -> Any {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
+        clone.usesXMLAttributeNames = usesXMLAttributeNames
         return copy(clone: clone)
     }
     
@@ -3000,6 +3000,7 @@ open class Element: Node {
     public override func copy(parent: Node?) -> Node {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
+        clone.usesXMLAttributeNames = usesXMLAttributeNames
         return copy(clone: clone, parent: parent)
     }
 
@@ -3007,6 +3008,7 @@ open class Element: Node {
     override func copyForDeepClone(parent: Node?) -> Node {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
+        clone.usesXMLAttributeNames = usesXMLAttributeNames
         return copy(
             clone: clone,
             parent: parent,
@@ -3020,6 +3022,7 @@ open class Element: Node {
     @inline(__always)
     public override func copy(clone: Node, parent: Node?) -> Node {
         (clone as? Element)?.elementNamespace = elementNamespace
+        (clone as? Element)?.usesXMLAttributeNames = usesXMLAttributeNames
         return super.copy(clone: clone, parent: parent)
     }
     

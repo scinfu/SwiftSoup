@@ -8,6 +8,106 @@
 import XCTest
 @testable import SwiftSoup
 class AttributeTest: XCTestCase {
+    func testHTMLAttributeUpdatesPreserveKeySpellingAndPosition() throws {
+        for padding in [0, 20] {
+            let extra = (0..<padding).map { "k\($0)=v" }.joined(separator: " ")
+            let doc = try Parser.htmlParser().settings(.preserveCase).parseInput(
+                "<p ID=before Data-Label=old \(extra)>text</p>", ""
+            )
+            let p = try XCTUnwrap(doc.getElementById("before"))
+            XCTAssertTrue(try doc.select("[data-label=old]").first() === p)
+            try p.attr("id", "after")
+            try doc.select("p").attr("DATA-LABEL", "new")
+
+            XCTAssertEqual(try p.attr("ID"), "after")
+            XCTAssertEqual(try p.attr("data-label"), "new")
+            XCTAssertNil(try doc.getElementById("before"))
+            XCTAssertTrue(try doc.getElementById("after") === p)
+            XCTAssertTrue(try doc.select("[data-label=new]").first() === p)
+            let attributes = try XCTUnwrap(p.getAttributes()).asList()
+            XCTAssertEqual(attributes.count, padding + 2)
+            XCTAssertEqual(attributes.prefix(2).map { $0.getKey() }, ["ID", "Data-Label"])
+        }
+    }
+
+    func testUppercaseWriteUpdatesNormalizedHTMLKey() throws {
+        let doc = try SwiftSoup.parse("<a href=old>link</a>")
+        let link = try XCTUnwrap(doc.select("a").first())
+        try link.attr(Array("HREF".utf8), Array("new".utf8))
+        XCTAssertEqual(try link.attr("href"), "new")
+        XCTAssertEqual(try link.outerHtml(), "<a href=\"new\">link</a>")
+    }
+
+    func testBooleanAndValueSettersUpdatePreservedHTMLKeys() throws {
+        let doc = try Parser.htmlParser().settings(.preserveCase).parseInput(
+            "<input DISABLED=disabled VaLuE=old>", ""
+        )
+        let input = try XCTUnwrap(doc.select("input").first())
+        try input.val("new")
+        try input.attr("disabled", true)
+        XCTAssertEqual(try input.val(), "new")
+        XCTAssertEqual(try input.attr("disabled"), "")
+        XCTAssertEqual(input.getAttributes()?.size(), 2)
+        try input.attr(Array("DisAbled".utf8), false)
+        XCTAssertFalse(input.hasAttr("disabled"))
+        XCTAssertEqual(input.getAttributes()?.asList().map { $0.getKey() }, ["VaLuE"])
+    }
+
+    func testClassEditsUseTheAttributeReadBySelectors() throws {
+        let doc = try Parser.htmlParser().settings(.preserveCase).parseInput("<p CLASS='one two'>x</p>", "")
+        let p = try XCTUnwrap(doc.select(".one").first())
+        try p.removeClass("one").addClass("three").toggleClass("two")
+        XCTAssertEqual(try p.className(), "three")
+        XCTAssertTrue(try doc.select(".one").isEmpty())
+        XCTAssertTrue(try doc.select(".three").first() === p)
+        try p.classNames(OrderedSet(sequence: ["four", "five"]))
+        XCTAssertEqual(try p.attr("class"), "four five")
+        XCTAssertEqual(try p.outerHtml(), "<p CLASS=\"four five\">x</p>")
+    }
+
+    func testXMLAndForeignAttributeWritesKeepDistinctSpellings() throws {
+        let xml = try Parser.xmlParser().parseInput(
+            "<root><node A='upper'/><p xmlns='http://www.w3.org/1999/xhtml' A='upper'/></root>", ""
+        )
+        let html = try SwiftSoup.parse("<svg viewBox='upper'></svg>")
+        let svg = try XCTUnwrap(html.select("svg").first())
+        try svg.attr("viewbox", "lower")
+        XCTAssertEqual(svg.getAttributes()?.get(key: "viewBox"), "upper")
+        XCTAssertEqual(svg.getAttributes()?.get(key: "viewbox"), "lower")
+        let root = try XCTUnwrap(xml.select("root").first())
+        XCTAssertEqual(root.children().size(), 2)
+        for child in root.children() {
+            try child.attr("a", "lower")
+            XCTAssertEqual(child.getAttributes()?.get(key: "A"), "upper")
+            XCTAssertEqual(child.getAttributes()?.get(key: "a"), "lower")
+        }
+    }
+
+    func testDetachedAndClonedXHTMLKeepXMLAttributeNames() throws {
+        let doc = try Parser.xmlParser().parseInput("<p xmlns='http://www.w3.org/1999/xhtml' A='one'/>", "")
+        let p = try XCTUnwrap(doc.select("p").first())
+        let clone = try XCTUnwrap(p.copy() as? Element)
+        let created = try doc.createElement("p").attr("A", "one")
+        try p.remove()
+        for element in [p, clone, created] {
+            try element.attr("a", "two")
+            XCTAssertEqual(element.getAttributes()?.get(key: "A"), "one")
+            XCTAssertEqual(element.getAttributes()?.get(key: "a"), "two")
+        }
+    }
+
+    func testHTMLWriteTargetsFirstCaseVariantWithoutMergingRawAttributes() throws {
+        let p = try Document("").createElement("p")
+        let attributes = try XCTUnwrap(p.getAttributes())
+        try attributes.put("TITLE", "first")
+        try attributes.put("title", "second")
+        try p.attr("title", "updated")
+
+        XCTAssertEqual(try p.attr("title"), "updated")
+        XCTAssertEqual(attributes.get(key: "TITLE"), "updated")
+        XCTAssertEqual(attributes.get(key: "title"), "second")
+    }
+
     func testHtml() throws {
         let attr = try Attribute(key: "key", value: "value &")
         XCTAssertEqual("key=\"value &amp;\"", attr.html())
