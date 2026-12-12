@@ -204,7 +204,9 @@ open class Document: Element {
      - returns: new element
      */
     public func createElement(_ tagName: String) throws -> Element {
-        return try Element(Tag.valueOf(tagName.utf8Array, ParseSettings.preserveCase), self.getBaseUriUTF8())
+        let element = try Element(Tag.valueOf(tagName.utf8Array, ParseSettings.preserveCase), self.getBaseUriUTF8())
+        element.usesXMLAttributeNames = parsedAsXml
+        return element
     }
 
     /**
