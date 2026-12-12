@@ -1280,8 +1280,7 @@ open class StringUtil {
         if (base.pathComponents.isEmpty && base.absoluteString.last != "/" && !base.isFileURL) {
             base = base.appendingPathComponent("/", isDirectory: false)
         }
-        let u =  URL(string: relUrl, relativeTo: base)
-        return u
+        return URL(string: escapingQuery(in: relUrl), relativeTo: base)
     }
 
     /**
@@ -1291,7 +1290,7 @@ open class StringUtil {
      * - returns: an absolute URL if one was able to be generated, or the empty string if not
      */
     public static func resolve(_ baseUrl: String, relUrl: String ) -> String {
-        let base = URL(string: baseUrl)
+        let base = URL(string: escapingQuery(in: baseUrl))
         
         if base == nil || base?.scheme == nil {
             let abs = urlFromString(relUrl)
@@ -1311,33 +1310,52 @@ open class StringUtil {
     }
     
     
-    private static func urlFromString(_ input: String) -> URL? {
-        // Works around escaping issues in Apple's URL string parsing. As soon as there's one invalid character
-        // in a query, _all_ characters get escaped. This results in `abc%20def[` to get encoded as `abc%2520def%5B`,
-        // thus double-escaping the space `%20`.
-        //
-        // For details see https://github.com/scinfu/SwiftSoup/issues/268
-        
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-        // On Apple platforms, simply go with CFURL's parsing which doesn't do the double-escaping (it still escapes
-        // the `[` and `]` in queries, though).
-        return CFURLCreateWithString(nil, input as CFString, nil) as URL?
-#else
-        // On non-Apple platforms use a more manual approach using URL components.
-        guard let queryIndex = input.firstIndex(of: "?") else {
-            return URL(string: input)
+    // Foundation may escape every '%' when a query also contains an unescaped
+    // character (see #268). Decoding the query first would turn %26 into '&'.
+    private static func escapingQuery(in input: String) -> String {
+        let bytes = input.utf8
+        guard let delimiter = bytes.firstIndex(where: { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") }),
+              bytes[delimiter] == UInt8(ascii: "?") else { return input }
+
+        func isHex(_ byte: UInt8) -> Bool {
+            (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
         }
-        
-        guard var components = URLComponents(string: String(input.prefix(upTo: queryIndex))) else {
-            return nil
+
+        let allowed = CharacterSet.urlQueryAllowed
+        let hex = Array("0123456789ABCDEF".utf8)
+        var output: [UInt8] = []
+        var start = bytes.startIndex
+        var i = bytes.index(after: delimiter)
+        while i < bytes.endIndex && bytes[i] != UInt8(ascii: "#") {
+            let byte = bytes[i]
+            let next = bytes.index(after: i)
+            if byte == UInt8(ascii: "%"), next < bytes.endIndex, isHex(bytes[next]) {
+                let last = bytes.index(after: next)
+                if last < bytes.endIndex, isHex(bytes[last]) {
+                    i = bytes.index(after: last)
+                    continue
+                }
+            }
+            if byte == UInt8(ascii: "%") || !allowed.contains(UnicodeScalar(byte)) {
+                output.append(contentsOf: bytes[start..<i])
+                output.append(UInt8(ascii: "%"))
+                output.append(hex[Int(byte >> 4)])
+                output.append(hex[Int(byte & 15)])
+                start = next
+            }
+            i = next
         }
-        
-        // The `.query` property escapes/unescapes. So we first need to manually un-escape.
-        let rawQuery = String(input.suffix(from: input.index(after: queryIndex)))
-        let unescapedQuery = rawQuery.removingPercentEncoding
-        components.query = unescapedQuery ?? rawQuery
-        return components.url
-#endif
+        guard !output.isEmpty else { return input }
+        output.append(contentsOf: bytes[start...])
+        return String(decoding: output, as: UTF8.self)
     }
 
+    private static func urlFromString(_ input: String) -> URL? {
+        let escaped = escapingQuery(in: input)
+#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+        return CFURLCreateWithString(nil, escaped as CFString, nil) as URL?
+#else
+        return URL(string: escaped)
+#endif
+    }
 }
