@@ -103,6 +103,36 @@ final class DOMOperationBenchmarkTest: XCTestCase {
         XCTAssertTrue(try copy.getElementsByTag("b").first()?.ownerDocument() === copy)
     }
 
+    func testFirstSelectorOnManyRoots() throws {
+        let config = try configuration()
+        let document = try document(config.count)
+        let roots = try document.getElementsByTag("p").array()
+        let checksum = try run("first-selector", count: config.count, iterations: config.iterations) {
+            var matches: UInt64 = 0
+            for root in roots {
+                root.invalidateSelectorResultCache()
+                matches += UInt64(try root.select("b").size())
+            }
+            return matches
+        }
+        XCTAssertEqual(checksum, UInt64(config.iterations + 3) * UInt64(config.count))
+        withExtendedLifetime(document) {}
+    }
+
+    func testSelectorScanOnOneRoot() throws {
+        let config = try configuration()
+        let document = try document(config.count)
+        let queries = (0..<config.count).map { "#p\($0)" }
+        let checksum = try run("selector-scan", count: config.count, iterations: config.iterations) {
+            var matches: UInt64 = 0
+            for query in queries {
+                matches += UInt64(try document.select(query).size())
+            }
+            return matches
+        }
+        XCTAssertEqual(checksum, UInt64(config.iterations + 3) * UInt64(config.count))
+    }
+
     func testSiblingReindex() throws {
         let config = try configuration()
         let document = try document(config.count)

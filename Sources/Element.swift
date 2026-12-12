@@ -170,8 +170,6 @@ final class SelectorResultCache {
         probationary = Storage(capacity: probationaryCap)
         protected = Storage(capacity: protectedCap)
         doorkeeperCapacity = max(1, capacity)
-        doorkeeper.reserveCapacity(doorkeeperCapacity)
-        doorkeeperOrder.reserveCapacity(doorkeeperCapacity)
     }
 
     @inline(__always)
@@ -229,26 +227,26 @@ final class SelectorResultCache {
 @usableFromInline
 final class SelectorQueryStats {
     let windowSize: Int
-    private var queries: [String]
-    private var hits: [UInt8]
+    // Most roots see only a few queries. Grow the history on demand,
+    // then overwrite the oldest entry once the window is full.
+    private var history: [(query: String, hit: Bool)] = []
     private var index: Int = 0
-    private var filled: Bool = false
     private var uniqueCounts: [String: Int] = [:]
     private var hitCount: Int = 0
 
     init(windowSize: Int) {
         self.windowSize = max(1, windowSize)
-        self.queries = Array(repeating: "", count: self.windowSize)
-        self.hits = Array(repeating: 0, count: self.windowSize)
-        self.uniqueCounts.reserveCapacity(self.windowSize)
     }
 
     @inline(__always)
     func record(_ query: String, hit: Bool) {
-        if filled {
-            let oldQuery = queries[index]
-            let oldHit = hits[index]
-            if oldHit != 0 {
+        if history.count < windowSize {
+            history.append((query, hit))
+        } else {
+            let (oldQuery, oldHit) = history[index]
+            history[index] = (query, hit)
+            index = index + 1 == windowSize ? 0 : index + 1
+            if oldHit {
                 hitCount &-= 1
             }
             if let count = uniqueCounts[oldQuery] {
@@ -259,23 +257,15 @@ final class SelectorQueryStats {
                 }
             }
         }
-        queries[index] = query
-        let hitByte: UInt8 = hit ? 1 : 0
-        hits[index] = hitByte
-        if hitByte != 0 {
+        if hit {
             hitCount &+= 1
         }
         uniqueCounts[query, default: 0] &+= 1
-        index &+= 1
-        if index >= windowSize {
-            index = 0
-            filled = true
-        }
     }
 
     @inline(__always)
     func totalCount() -> Int {
-        return filled ? windowSize : index
+        return history.count
     }
 
     @inline(__always)
@@ -293,7 +283,7 @@ final class SelectorQueryStats {
         uniqueCounts.removeAll(keepingCapacity: true)
         hitCount = 0
         index = 0
-        filled = false
+        history.removeAll(keepingCapacity: true)
     }
 }
 
