@@ -343,7 +343,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 } else if TagSets.baseEtc.containsCaseInsensitive(start) {
                     let el: Element = try tb.insertEmpty(start)
                     if (start.normalNameEquals(UTF8Arrays.base) && el.hasAttr("href")) {
-                        try tb.maybeSetBaseUri(el)
+                        tb.maybeSetBaseUri(el)
                     }
                 } else if start.normalNameEquals(UTF8Arrays.meta) {
                     let _: Element = try tb.insertEmpty(start)

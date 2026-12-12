@@ -74,6 +74,87 @@ final class NodeURLBoundaryTest: XCTestCase {
         XCTAssertEqual(try copy.select("base[href]").attr("abs:href"), "https://other.example/images/")
     }
 
+    func testEditingAndRemovingBaseRefreshesLinksAndCachedSelectors() throws {
+        let doc = try SwiftSoup.parse("<base href='one/'><base href='two/'><a href='x'>link</a>", location)
+        let body = try XCTUnwrap(doc.body())
+        let link = try XCTUnwrap(body.select("a").first())
+        let first = try XCTUnwrap(doc.select("base").first())
+        let query = "a[abs:href^=https://site.example/docs/one/]"
+        for _ in 0..<4 { XCTAssertEqual(try body.select(query).size(), 1) }
+        let href = try XCTUnwrap(first.getAttributes()?.asList().first)
+        _ = href.setValue(value: Array("other/".utf8))
+        XCTAssertTrue(try body.select(query).isEmpty())
+        XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/other/x")
+        XCTAssertEqual(try doc.createElement("img").getBaseUri(), "https://site.example/docs/other/")
+        try first.attr("href", "https://[")
+        XCTAssertEqual(doc.getBaseUri(), location)
+        try first.removeAttr("href")
+        XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/two/x")
+        try first.attr("href", "first/")
+        XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/first/x")
+        try doc.select("base").remove()
+        XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/x")
+    }
+
+    func testMovingBaseBetweenDocumentsAndTemplateUsesEachOriginalLocation() throws {
+        let source = try SwiftSoup.parse("<base href='images/'><a href='a'>a</a>", location)
+        let target = try SwiftSoup.parse("<base href='/old/'><template></template><a href='b'>b</a>", "https://other.example/page")
+        let base = try XCTUnwrap(source.select("base").first())
+        try target.head()?.prependChild(base)
+        XCTAssertEqual(source.getBaseUri(), location)
+        XCTAssertEqual(try base.absUrl("href"), "https://other.example/images/")
+        XCTAssertEqual(try target.select("a").attr("abs:href"), "https://other.example/images/b")
+        try target.select("template").first()?.appendChild(base)
+        XCTAssertEqual(try target.select("a").attr("abs:href"), "https://other.example/old/b")
+    }
+
+    func testBaseInsertionAndRenameRespectSubtreeOverridesAndCopies() throws {
+        let doc = try SwiftSoup.parse("<main><a href='x'>x</a></main><img src='y'>", location)
+        try doc.select("main").first()?.setBaseUri("https://fixed.example/")
+        try doc.head()?.append("<base href='assets/'>")
+        let copy = try XCTUnwrap(doc.copy() as? Document)
+        XCTAssertEqual(try copy.select("img").attr("abs:src"), "https://site.example/docs/assets/y")
+        try copy.select("base").first()?.tagName("meta")
+        XCTAssertEqual(copy.getBaseUri(), location)
+        XCTAssertEqual(try doc.select("img").attr("abs:src"), "https://site.example/docs/assets/y")
+        XCTAssertEqual(try doc.select("a").attr("abs:href"), "https://fixed.example/x")
+        try doc.setBaseUri("https://manual.example/")
+        try doc.select("base").first()?.attr("href", "/different/")
+        XCTAssertEqual(try doc.select("img").attr("abs:src"), "https://manual.example/y")
+    }
+
+    func testForeignAndXMLBasesDoNotAffectLinksAfterEdits() throws {
+        let html = try SwiftSoup.parse("<svg><base href='/svg/'/></svg><a href='x'>link</a>", location)
+        let xml = try SwiftSoup.parseXML("<root><base href='/xml/'/><a href='x'/></root>", location)
+        for doc in [html, xml] {
+            try doc.select("base").first()?.attr("href", "/edited/")
+            XCTAssertEqual(try doc.select("a").attr("abs:href"), "https://site.example/docs/x")
+        }
+    }
+
+    func testMutationFragmentUsesTheDestinationBase() throws {
+        let doc = try SwiftSoup.parse("<base href='/live/'>", location)
+        let body = try XCTUnwrap(doc.body())
+        try body.append("<base href='other/'><a href='x'>x</a>")
+        XCTAssertEqual(try body.select("a").attr("abs:href"), "https://site.example/live/x")
+        try doc.setBaseUri("https://manual.example/")
+        try body.html("<base href='assets/'><img src='y'>")
+        XCTAssertEqual(try body.select("img").attr("abs:src"), "https://manual.example/y")
+    }
+
+    func testCopiesAndDetachedLinksKeepTheLastInheritedURL() throws {
+        let doc = try SwiftSoup.parseBodyFragment("<base href='one/'><a href='x'>x</a>", "  " + location + "  ")
+        let base = try XCTUnwrap(doc.select("base").first())
+        let link = try XCTUnwrap(doc.select("a").first())
+        try base.attr("href", "two/")
+        let copy = try XCTUnwrap(link.copy() as? Element)
+        XCTAssertEqual(try copy.absUrl("href"), "https://site.example/docs/two/x")
+        try base.attr("href", "three/")
+        try link.remove()
+        XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/three/x")
+        XCTAssertEqual(doc.getBaseUri(), "https://site.example/docs/three/")
+    }
+
     func testAbsentBaseURIResolvesAbsoluteAttributeWithoutCrashing() throws {
         let node = TextNode("text", nil)
         try node.attr("href", "https://example.test/path")

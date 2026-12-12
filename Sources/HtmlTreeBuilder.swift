@@ -147,10 +147,12 @@ class HtmlTreeBuilder: TreeBuilder {
         stackTrackingDirty = true
     }
 
-    func parseFragment(_ inputFragment: [UInt8], _ context: Element?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) throws -> Array<Node> {
+    func parseFragment(_ inputFragment: [UInt8], _ context: Element?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings, forMutation: Bool = false) throws -> Array<Node> {
         // context may be null
         _state = HtmlTreeBuilderState.Initial
         initialiseParse(inputFragment, baseUri, errors, settings)
+        // For DOM edits the destination decides which base wins after insertion.
+        doc.hasExplicitBaseUri = forMutation
         defer {
             constructingFragment = false
             stackTrackingDirty = true
@@ -352,8 +354,8 @@ class HtmlTreeBuilder: TreeBuilder {
         return baseUri
     }
     
-    func maybeSetBaseUri(_ base: Element) throws {
-        guard !hasTemplateMode() else { return }
+    func maybeSetBaseUri(_ base: Element) {
+        guard !doc.hasExplicitBaseUri, !hasTemplateMode() else { return }
         // Every base element resolves its own href against the original URL.
         // Only the first one with an href can change other nodes' base URI.
         if let fallbackBaseUri {
@@ -361,12 +363,8 @@ class HtmlTreeBuilder: TreeBuilder {
             return
         }
         fallbackBaseUri = baseUri
-        let href = try base.absUrl("href")
-        guard let scheme = URL(string: href)?.scheme?.lowercased(),
-              scheme != "data", scheme != "javascript" else { return }
-        baseUri = href.utf8Array
-        try doc.setBaseUri(baseUri)
-        base.baseUri = fallbackBaseUri
+        baseUri = doc.resolvedHTMLBase(base)
+        doc.applyHTMLBase(baseUri)
     }
     
     func isFragmentParsing() -> Bool {
