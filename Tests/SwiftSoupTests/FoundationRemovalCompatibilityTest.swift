@@ -144,7 +144,7 @@ final class FoundationRemovalCompatibilityTest: XCTestCase {
         }
     }
 
-    private func arrayCountScenario(batched: Bool) throws -> CountOutcome {
+    private func arrayCountScenario(batched: Bool, trigger: Int) throws -> CountOutcome {
         let root = Element(Tag("main"), "")
         let first = Element(Tag("i"), "")
         let later = Element(Tag("b"), "")
@@ -159,7 +159,7 @@ final class FoundationRemovalCompatibilityTest: XCTestCase {
         // read before the original loop moves this callback ahead of removal.
         raw.onCount = {
             counter.countReads += 1
-            guard counter.countReads == 2 else { return }
+            guard counter.countReads == trigger else { return }
             counter.calls += 1
             do { try destination.appendChild(first) }
             catch { counter.error = String(describing: error) }
@@ -242,11 +242,17 @@ final class FoundationRemovalCompatibilityTest: XCTestCase {
 
     func testBridgedArrayCountPreservesRemovalOrder() throws {
         #if canImport(ObjectiveC)
-        let expected = try arrayCountScenario(batched: false)
-        let actual = try arrayCountScenario(batched: true)
-        XCTAssertEqual(actual, expected)
-        XCTAssertEqual(actual.result.callbacks, 1)
-        XCTAssertTrue(actual.result.laterDetached)
+        // Some Swift runtimes read the bridged count only once during iteration.
+        // Exercise that first callback as well as a possible second read between
+        // removals. An extra read by the batch path must still fail the comparison.
+        for trigger in 1...2 {
+            let expected = try arrayCountScenario(batched: false, trigger: trigger)
+            let actual = try arrayCountScenario(batched: true, trigger: trigger)
+            XCTAssertEqual(actual, expected, "trigger=\(trigger)")
+            XCTAssertGreaterThanOrEqual(expected.countReads, 1)
+            XCTAssertEqual(actual.result.callbacks, expected.countReads >= trigger ? 1 : 0)
+            XCTAssertTrue(actual.result.laterDetached)
+        }
         #else
         throw XCTSkip("Requires Objective-C array bridging")
         #endif
