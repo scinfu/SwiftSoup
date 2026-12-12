@@ -185,7 +185,9 @@ public class Parser {
         if document.parsedAsXml {
             return try XmlTreeBuilder().parseFragment(markup, baseUri, ParseErrorList.noTracking(), document.fragmentParseSettings)
         }
-        return try HtmlTreeBuilder().parseFragment(markup, context, baseUri, ParseErrorList.noTracking(), document.fragmentParseSettings)
+        return try HtmlTreeBuilder().parseFragment(
+            markup, context, baseUri, .noTracking(), document.fragmentParseSettings, forMutation: true
+        )
     }
 
     public static func parseFragment(_ fragmentHtml: String, _ context: Element?, _ baseUri: [UInt8]) throws -> Array<Node> {
@@ -219,8 +221,15 @@ public class Parser {
 	public static func parseBodyFragment(_ bodyHtml: String, _ baseUri: String) throws -> Document {
         let doc: Document = Document.createShell(baseUri)
         if let body: Element = doc.body() {
-            let nodeList: Array<Node> = try parseFragment(bodyHtml, body, baseUri.utf8Array)
-			//var nodes: [Node] = nodeList.toArray(Node[nodeList.size()]) // the node list gets modified when re-parented
+            let builder = HtmlTreeBuilder()
+            let nodeList = try builder.parseFragment(
+                bodyHtml.utf8Array, body, baseUri.utf8Array, .noTracking(), builder.defaultSettings()
+            )
+            // The fragment was parsed in a temporary document. Update the
+            // empty shell before attaching nodes that already have their URLs.
+            if builder.getBaseUri() != doc.getBaseUriUTF8() {
+                doc.applyHTMLBase(builder.getBaseUri())
+            }
             if body.childNodes.isEmpty {
                 body.childNodes.reserveCapacity(nodeList.count)
                 var i = 0

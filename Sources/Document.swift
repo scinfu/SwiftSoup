@@ -52,6 +52,46 @@ open class Document: Element {
     private weak var cachedBodyElement: Element? = nil
     private var isBodyCacheValid: Bool = false
 
+    // Parent pointers may change before the child lists do. Wait until the
+    // next URL or cached selector read to look up bases in final tree order.
+    internal var needsHTMLBaseRefresh = false
+
+    internal func resolvedHTMLBase(_ element: Element) -> [UInt8] {
+        let fallback = _location.trim()
+        guard let value = element.attrSlice(UTF8Arrays.href) else { return fallback }
+        let url = StringUtil.resolve(String(decoding: fallback, as: UTF8.self), relUrl: String(decoding: value, as: UTF8.self))
+        guard let scheme = URL(string: url)?.scheme?.lowercased(),
+              scheme != "data", scheme != "javascript" else { return fallback }
+        return url.utf8Array
+    }
+
+    internal func refreshHTMLBaseIfNeeded() {
+        guard needsHTMLBaseRefresh, !isBulkBuilding else { return }
+        needsHTMLBaseRefresh = false
+        guard !parsedAsXml, !hasExplicitBaseUri else { return }
+        let bases = tagQueryIndexForKey(UTF8Arrays.base)
+        if bases.isEmpty && baseUri == _location.trim() { return }
+        for reference in bases {
+            guard let base = reference.value, base.isHTMLBase,
+                  base.hasAttr(UTF8Arrays.href), !base.isInsideHTMLTemplate else { continue }
+            applyHTMLBase(resolvedHTMLBase(base))
+            return
+        }
+        applyHTMLBase(_location.trim())
+    }
+
+    internal func applyHTMLBase(_ uri: [UInt8]) {
+        let fallback = _location.trim()
+        var pending: [Node] = [self]
+        while let node = pending.popLast() {
+            guard !node.hasExplicitBaseUri else { continue }
+            let element = node as? Element
+            node.baseUri = element?.isHTMLBase == true ? fallback : uri
+            element?.invalidateSelectorResultCache()
+            pending.append(contentsOf: node.childNodes)
+        }
+    }
+
     @inline(__always)
     internal func invalidateShellElementCache() {
         shellCacheLock.lock()
@@ -943,6 +983,7 @@ open class Document: Element {
         clone.updateMetaCharset = updateMetaCharset
         clone.sourceBuffer = nil
         clone.parsedAsXml = parsedAsXml
+        clone.needsHTMLBaseRefresh = needsHTMLBaseRefresh
         clone.fragmentParseSettings = fragmentParseSettings
         clone.dirtySourceRoots.removeAll(keepingCapacity: false)
         clone.dirtySourceRootsCleanupThreshold = 64

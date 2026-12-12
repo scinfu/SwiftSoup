@@ -309,6 +309,24 @@ open class Element: Node {
     }
     @usableFromInline internal var elementNamespace: Namespace = .html
     public func namespace() -> Namespace { elementNamespace }
+
+    internal var isHTMLBase: Bool {
+        elementNamespace == .html && _tag.getNameNormalUTF8() == UTF8Arrays.base
+    }
+
+    internal var mayContainHTMLBase: Bool {
+        isHTMLBase || childNodes.contains { $0 is Element }
+    }
+
+    internal var isInsideHTMLTemplate: Bool {
+        var ancestor = parentNode
+        while let node = ancestor {
+            if let element = node as? Element, element.elementNamespace == .html,
+               element._tag.getNameNormal() == "template" { return true }
+            ancestor = node.parentNode
+        }
+        return false
+    }
     
     @usableFromInline
     internal static let classString = "class".utf8Array
@@ -1099,7 +1117,7 @@ open class Element: Node {
     @inline(__always)
     public func empty() -> Element {
         guard !childNodes.isEmpty else { return self }
-        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let oldSourceBuffer = documentBeforeDetachment()?.sourceBuffer
         markQueryIndexesDirty()
         // Retained children remain valid independent subtrees, not phantom
         // members of this element with obsolete sibling positions.
@@ -3058,7 +3076,7 @@ internal extension Element {
     
     @usableFromInline
     @inline(__always)
-    func markQueryIndexesDirty() {
+    func markQueryIndexesDirty(mayChangeBase: Bool = true) {
         guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
@@ -3072,6 +3090,7 @@ internal extension Element {
                 el.invalidateSelectorResultCache()
                 if let document = el as? Document {
                     document.invalidateShellElementCache()
+                    if mayChangeBase { document.needsHTMLBaseRefresh = true }
                 }
             }
             current = node.parentNode
@@ -3090,6 +3109,7 @@ internal extension Element {
                 el.invalidateSelectorResultCache()
                 if let document = el as? Document {
                     document.invalidateShellElementCache()
+                    document.needsHTMLBaseRefresh = true
                 }
             }
             current = node.parentNode
@@ -3109,6 +3129,9 @@ internal extension Element {
                 element.isAttributeQueryIndexDirty = true
                 element.isAttributeValueQueryIndexDirty = true
                 element.invalidateSelectorResultCache()
+                if let document = element as? Document, isHTMLBase {
+                    document.needsHTMLBaseRefresh = true
+                }
             }
             current = node.parentNode
         }
@@ -3182,7 +3205,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func cachedSelectorResult(_ query: String) -> Elements? {
-        guard let cache = selectorResultCache else { return nil }
+        guard selectorResultCache != nil else { return nil }
         // Versions belong to a particular tree. A released or reparented root
         // cannot validate this snapshot, even if the new tree has the same version.
         guard let root = selectorResultCacheRoot, root.parentNode == nil else {
@@ -3195,6 +3218,9 @@ internal extension Element {
             selectorResultTextVersion = currentTextVersion
             return nil
         }
+        // A base edit in the head also affects absolute-URL queries on the body.
+        (root as? Document)?.refreshHTMLBaseIfNeeded()
+        guard let cache = selectorResultCache else { return nil }
         if let result = cache.get(query) {
             recordSelectorQuery(query, hit: true)
             // Results are mutable collections. Share their array storage, not the
