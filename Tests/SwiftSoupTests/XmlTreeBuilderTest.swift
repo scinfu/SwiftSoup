@@ -294,6 +294,31 @@ class XmlTreeBuilderTest: XCTestCase {
         XCTAssertTrue(doc.childNode(0) is Comment)
     }
 
+    func testNamespaceDeclarationsAndPrefixesAreCaseSensitive() throws {
+        let xml = """
+        <root XMLNS="http://www.w3.org/1999/xhtml" xmlns:g="http://www.w3.org/2000/svg"
+              xmlns:G="http://www.w3.org/1998/Math/MathML" XMLNS:x="http://www.w3.org/2000/svg">
+          <g:path/><G:mi/><x:circle/><plain/>
+          <child xmlns:g=""><g:path/><G:mi/></child><g:path/>
+        </root>
+        """
+        let root = try XCTUnwrap(SwiftSoup.parseXML(xml).children().first())
+        XCTAssertEqual(root.namespace(), .other)
+        XCTAssertEqual(root.children().map { $0.namespace() }, [.svg, .mathml, .other, .other, .other, .svg])
+        XCTAssertEqual(root.child(4).children().map { $0.namespace() }, [.other, .mathml])
+    }
+
+    func testNamespacePrefixFollowsParserCaseSettings() throws {
+        let xml = "<root xmlns:S='http://www.w3.org/2000/svg'><S:path/></root>"
+        for preserveTag in [false, true] {
+            for preserveAttribute in [false, true] {
+                let parser = Parser.xmlParser().settings(ParseSettings(preserveTag, preserveAttribute))
+                let doc = try parser.parseInput(xml, "")
+                XCTAssertEqual(doc.child(0).child(0).namespace(), .svg)
+            }
+        }
+    }
+
     func testXmlNamespaceStackPreservesDeferredAttributesAndResolvesNamespaces() throws {
         let xml = """
         <html xmlns="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg">
