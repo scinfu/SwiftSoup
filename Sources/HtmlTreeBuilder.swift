@@ -24,7 +24,7 @@ class HtmlTreeBuilder: TreeBuilder {
         static let button = ParsingStrings(["button"])
         static let tableScope = ParsingStrings(["html", "table", "template"])
         static let selectScope = ParsingStrings(["optgroup", "option"])
-        static let endTags = ParsingStrings(["dd", "dt", "li", "option", "optgroup", "p", "rp", "rt"])
+        static let endTags = ParsingStrings(["dd", "dt", "li", "option", "optgroup", "p", "rb", "rp", "rt", "rtc"])
         static let titleTextarea = ParsingStrings(["title", "textarea"])
         static let frames = ParsingStrings(["iframe", "noembed", "noframes", "style", "xmp"])
         static let liBreakers = ParsingStrings(["address", "div", "p"])
@@ -1372,7 +1372,17 @@ class HtmlTreeBuilder: TreeBuilder {
         let tagId = node._tag.tagId
         switch tagId {
         case .select:
-            transition(HtmlTreeBuilderState.InSelect)
+            // A nested template can reset the mode while the select is still open.
+            if !last, let index = lastIndexOfStackElement(node) {
+                for ancestor in stack[..<index].reversed() where ancestor.namespace() == .html {
+                    if ancestor.tagNameNormal() == "template" { break }
+                    if ancestor._tag.tagId == .table {
+                        transition(.InSelectInTable)
+                        return true
+                    }
+                }
+            }
+            transition(.InSelect)
             return true
         case .td:
             transition(HtmlTreeBuilderState.InCell)
@@ -1713,7 +1723,8 @@ class HtmlTreeBuilder: TreeBuilder {
      11.2.5.2 Closing elements that have implied end tags
      
      When the steps below require the UA to generate implied end tags, then, while the current node is a dd element, a
-     dt element, an li element, an option element, an optgroup element, a p element, an rp element, or an rt element,
+     dt element, an li element, an option element, an optgroup element, a p element, an rb element, an rp element,
+     an rt element, or an rtc element,
      the UA must pop the current node off the stack of open elements.
      
      - parameter excludeTag: If a step requires the UA to generate implied end tags but lists an element to exclude from the
@@ -1727,7 +1738,7 @@ class HtmlTreeBuilder: TreeBuilder {
         let topTagId = top._tag.tagId
         if let excludeTagId, topTagId != .none {
             if topTagId == excludeTagId { return }
-        } else if top.nodeNameUTF8() == excludeTag {
+        } else if top.tagNameNormalUTF8() == excludeTag {
             return
         }
         markStructuralChange(top)
@@ -1736,13 +1747,13 @@ class HtmlTreeBuilder: TreeBuilder {
             if let excludeTagId, tagId != .none {
                 guard tagId != excludeTagId else { return }
             } else {
-                let nodeName = current.nodeNameUTF8()
+                let nodeName = current.tagNameNormalUTF8()
                 guard nodeName != excludeTag else { return }
             }
             if tagId != .none {
                 guard TagSets.endTags.containsTagId(tagId) else { return }
             } else {
-                guard TagSets.endTags.contains(current.nodeNameUTF8()) else { return }
+                guard TagSets.endTags.contains(current.tagNameNormalUTF8()) else { return }
             }
             pop()
         }
