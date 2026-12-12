@@ -275,19 +275,7 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
-            if let slice = element.attrSlice(keyBytes) {
-                let needsTrim = (slice.first?.isWhitespace ?? false) || (slice.last?.isWhitespace ?? false)
-                let candidate = needsTrim ? slice.trim() : slice
-                return StringUtil.equalsIgnoreCase(valueBytes, candidate)
-            }
-            if !Element.isAbsAttributeKey(keyBytes) {
-                return false
-            }
-            let bytes = try element.attr(keyBytes)
-            if bytes.isEmpty { return false }
-            let needsTrim = (bytes.first?.isWhitespace ?? false) || (bytes.last?.isWhitespace ?? false)
-            let candidate = needsTrim ? bytes.trim() : bytes
-            return valueBytes.equalsIgnoreCase(string: candidate)
+            return try matchesValue(of: element)
         }
 
         public override func toString() -> String {
@@ -305,15 +293,7 @@ open class Evaluator: @unchecked Sendable {
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
-            if let slice = element.attrSlice(keyBytes) {
-                return !StringUtil.equalsIgnoreCase(valueBytes, slice)
-            }
-            if !Element.isAbsAttributeKey(keyBytes) {
-                return true
-            }
-            let bytes = try element.attr(keyBytes)
-            if bytes.isEmpty { return true }
-            return !valueBytes.equalsIgnoreCase(string: bytes)
+            return try !matchesValue(of: element)
         }
 
         public override func toString() -> String {
@@ -548,12 +528,31 @@ open class Evaluator: @unchecked Sendable {
             try Validate.notEmpty(string: value2)
 
             self.key = key.trim().lowercased()
-            if value2.startsWith("\"") && value2.hasSuffix("\"") || value2.startsWith("'") && value2.hasSuffix("'") {
-                value2 = value2.substring(1, value2.count-2)
+            let bytes = value2.utf8
+            if bytes.count >= 2, let quote = bytes.first, quote == 0x22 || quote == 0x27, bytes.last == quote {
+                value2 = String(decoding: bytes.dropFirst().dropLast(), as: UTF8.self)
             }
             self.value = value2.trim().lowercased()
             self.keyBytes = self.key.utf8Array
             self.valueBytes = self.value.utf8Array
+        }
+
+        // Equality and inequality use the same case and whitespace rules, including
+        // for virtual abs: attributes. A missing attribute never equals a value.
+        fileprivate func matchesValue(of element: Element) throws -> Bool {
+            if let slice = element.attrSlice(keyBytes) {
+                let needsTrim = (slice.first?.isWhitespace ?? false) || (slice.last?.isWhitespace ?? false)
+                let candidate = needsTrim ? slice.trim() : slice
+                return StringUtil.equalsIgnoreCase(valueBytes, candidate)
+            }
+            if !Element.isAbsAttributeKey(keyBytes) {
+                return false
+            }
+            let bytes = try element.attr(keyBytes)
+            if bytes.isEmpty { return false }
+            let needsTrim = (bytes.first?.isWhitespace ?? false) || (bytes.last?.isWhitespace ?? false)
+            let candidate = needsTrim ? bytes.trim() : bytes
+            return valueBytes.equalsIgnoreCase(string: candidate)
         }
 
         open override func matches(_ root: Element, _ element: Element)throws->Bool {
