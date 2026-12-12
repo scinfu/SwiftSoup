@@ -201,6 +201,68 @@ final class TreeMutationBoundaryTest: XCTestCase {
             else { try a.replaceWith(c); assertChildren(left, [c,b]); XCTAssertNil(a.parent()) }
         }
     }
+    func testSiblingReadsFindTheNodeEvenWithAStaleIndex() throws {
+        let (_, left, a, b, c) = try fixture()
+        b.setSiblingIndex(0)
+        XCTAssertTrue(b.previousSibling() === a)
+        XCTAssertTrue(b.nextSibling() === c)
+        c.setSiblingIndex(1)
+        XCTAssertFalse(c.hasNextSibling())
+        XCTAssertNil(c.nextSibling())
+        let copy = b.copy(parent: left)
+        XCTAssertNil(copy.nextSibling())
+        XCTAssertFalse(copy.hasNextSibling())
+        XCTAssertTrue(copy.siblingNodes().isEmpty)
+        withExtendedLifetime(left) {}
+    }
+    func testExtremeIndicesAndEmptyParentLinksAreSafe() throws {
+        let (_, left, a, b, c) = try fixture()
+        for index in [Int.min, -2, Int.max] {
+            b.setSiblingIndex(index)
+            XCTAssertTrue(b.previousSibling() === a)
+            XCTAssertTrue(b.nextSibling() === c)
+            XCTAssertTrue(b.hasNextSibling())
+        }
+        try b.after(html: "<em></em>")
+        XCTAssertEqual(left.children().map { $0.tagName() }, ["i", "i", "em", "i"])
+        let empty = Element(try Tag.valueOf("div"), "")
+        let linked = b.copy(parent: empty)
+        XCTAssertTrue(linked.siblingNodes().isEmpty)
+        XCTAssertNil(linked.previousSibling())
+        XCTAssertNil(linked.nextSibling())
+        XCTAssertThrowsError(try linked.after(node: a))
+        XCTAssertThrowsError(try linked.before(Array("text".utf8)))
+        XCTAssertEqual(empty.childNodeSize(), 0)
+        XCTAssertTrue(left.childNode(0) === a)
+    }
+    func testSiblingEditsUseActualChildPosition() throws {
+        let (_, left, a, b, c) = try fixture()
+        b.setSiblingIndex(0)
+        let added = Element(try Tag.valueOf("em"), "")
+        try b.before(added)
+        assertChildren(left, [a, added, b, c])
+        b.setSiblingIndex(0)
+        try b.after("<strong></strong>")
+        XCTAssertEqual(left.children().map { $0.tagName() }, ["i", "em", "i", "strong", "i"])
+    }
+    func testSiblingEditsRejectBacklinkWithoutChangingEitherTree() throws {
+        let (_, left, a, b, c) = try fixture()
+        let linked = Element(try Tag.valueOf("em"), "")
+        let child = try linked.appendElement("span")
+        try linked.setParentNode(left)
+        XCTAssertThrowsError(try linked.before("<b></b>"))
+        XCTAssertThrowsError(try linked.after(a))
+        XCTAssertThrowsError(try linked.unwrap())
+        assertChildren(left, [a, b, c])
+        assertChildren(linked, [child])
+    }
+    func testUnwrapPromotesChildrenAtActualPosition() throws {
+        let (_, left, a, b, c) = try fixture()
+        let text = b.childNode(0)
+        b.setSiblingIndex(0)
+        XCTAssertTrue(try b.unwrap() === text)
+        assertChildren(left, [a, text, c])
+    }
     func testRepeatedReferenceInsertionDoesNotDuplicateNodes() throws {
         let (_, left, a, b, c) = try fixture()
         try left.insertChildren(-1, [a,b,a])
