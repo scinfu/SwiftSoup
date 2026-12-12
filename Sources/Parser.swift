@@ -183,7 +183,8 @@ public class Parser {
             return try parseFragment(markup, context, baseUri)
         }
         if document.parsedAsXml {
-            return try XmlTreeBuilder().parseFragment(markup, baseUri, ParseErrorList.noTracking(), document.fragmentParseSettings)
+            return try XmlTreeBuilder().parseFragment(markup, baseUri, ParseErrorList.noTracking(),
+                                                      document.fragmentParseSettings, context: context)
         }
         return try HtmlTreeBuilder().parseFragment(markup, context, baseUri, ParseErrorList.noTracking(), document.fragmentParseSettings)
     }

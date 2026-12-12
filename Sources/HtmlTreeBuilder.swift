@@ -231,7 +231,8 @@ class HtmlTreeBuilder: TreeBuilder {
     @discardableResult
     public override func process(_ token: Token)throws->Bool {
         if shouldProcessForeign(token) {
-            return try HtmlTreeBuilderState.ForeignContent.process(token, self)
+            // Keep currentToken in sync for source ranges and error reporting.
+            return try process(token, .ForeignContent)
         }
         if ignoreNextLineFeed {
             ignoreNextLineFeed = false
@@ -744,7 +745,7 @@ class HtmlTreeBuilder: TreeBuilder {
            let endTag = currentToken as? Token.EndTag,
            let endRange = endTag.sourceRange,
            let endName = endTag.normalName(),
-           endName == element.nodeNameUTF8() {
+           endName == (element.namespace() == .html ? element.nodeNameUTF8() : element.tagNameNormalUTF8()) {
             element.setSourceRangeEnd(endRange.end)
         }
         return element
