@@ -961,9 +961,21 @@ open class Node: Equatable, Hashable {
         self.parentNode = parentNode
     }
     
+    // setParentNode and copy(parent:) can establish a weak backlink without
+    // inserting the node. The public sibling index can also be stale.
+    @usableFromInline
+    internal func indexOfChild(_ child: Node) -> Int? {
+        let index = child.siblingIndex
+        if childNodes.indices.contains(index), childNodes[index] === child {
+            return index
+        }
+        return childNodes.firstIndex { $0 === child }
+    }
+
     @inlinable
     public func replaceChild(_ out: Node, _ input: Node) throws {
-        try Validate.isTrue(val: out.parentNode === self)
+        // Validate the target before detaching the replacement from its tree.
+        try Validate.isTrue(val: out.parentNode === self && indexOfChild(out) != nil)
         try Validate.notNull(obj: input)
         guard out !== input else { return }
         try validateChildInsertion(input)
@@ -973,7 +985,10 @@ open class Node: Equatable, Hashable {
         }
         out.preserveSourceBufferBeforeDetachment(from: self)
         
-        let index: Int = out.siblingIndex
+        // Removing an earlier sibling may have shifted the target.
+        guard let index = indexOfChild(out) else {
+            throw Exception.Error(type: .IllegalArgumentException, Message: "Replacement target is no longer a child")
+        }
         childNodes[index] = input
         input.setOwnedParentNode(self)
         input.setSiblingIndex(index)
@@ -998,7 +1013,10 @@ open class Node: Equatable, Hashable {
         if preserveSourceBufferOnDetachment {
             out.preserveSourceBufferBeforeDetachment(from: self)
         }
-        let index: Int = out.siblingIndex
+        guard let index = indexOfChild(out) else {
+            out.parentNode = nil
+            return
+        }
         childNodes.remove(at: index)
         reindexChildren(index)
         out.parentNode = nil
@@ -1259,7 +1277,7 @@ open class Node: Equatable, Hashable {
         for input in children.reversed() {
             // The insertion gap belongs to the original list. Removing an earlier
             // sibling shifts that gap left before inserting at it.
-            if input.parentNode === self && input.siblingIndex < insertionIndex {
+            if input.parentNode === self, let oldIndex = indexOfChild(input), oldIndex < insertionIndex {
                 insertionIndex -= 1
             }
             try reparentChildOwned(input)

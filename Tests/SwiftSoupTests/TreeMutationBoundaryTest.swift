@@ -153,6 +153,47 @@ final class TreeMutationBoundaryTest: XCTestCase {
         XCTAssertThrowsError(try left.setParentNode(a))
         assertChildren(left, [a,b,c])
     }
+    func testRemovingBacklinkDoesNotRemoveTheChildAtItsIndex() throws {
+        let (_, left, a, b, c) = try fixture()
+        let linked = Element(try Tag.valueOf("span"), "")
+        try linked.setParentNode(left)
+        try linked.remove()
+        XCTAssertNil(linked.parent())
+        assertChildren(left, [a,b,c])
+    }
+    func testAdoptingShallowCopyPreservesOriginalAndInsertionPosition() throws {
+        let (_, left, a, b, c) = try fixture()
+        let copy = b.copy(parent: left)
+        try left.insertChildren(-1, [copy])
+        assertChildren(left, [a,b,c,copy])
+    }
+    func testReplacementRequiresAnActualChildBeforeDetachingInput() throws {
+        let (doc, left, a, b, c) = try fixture()
+        let right = try XCTUnwrap(doc.getElementById("right"))
+        let input = try right.appendElement("span")
+        let linked = b.copy(parent: left)
+        XCTAssertThrowsError(try linked.replaceWith(input))
+        assertChildren(left, [a,b,c])
+        assertChildren(right, [input])
+    }
+    func testAdoptingBacklinkFromEmptyParent() throws {
+        let (doc, left, a, b, c) = try fixture()
+        let right = try XCTUnwrap(doc.getElementById("right"))
+        let linked = Element(try Tag.valueOf("span"), "")
+        try linked.setParentNode(right)
+        try left.appendChild(linked)
+        assertChildren(right, [])
+        assertChildren(left, [a,b,c,linked])
+    }
+    func testStaleSiblingIndexCannotRemoveOrReplaceAnotherChild() throws {
+        let (_, left, a, b, c) = try fixture()
+        b.setSiblingIndex(0)
+        try b.remove()
+        assertChildren(left, [a,c])
+        c.setSiblingIndex(Int.max)
+        try c.replaceWith(b)
+        assertChildren(left, [a,b])
+    }
     func testExistingSiblingReplacementPreservesIdentityOrder() throws {
         for earlier in [false, true] {
             let (_, left, a, b, c) = try fixture()
