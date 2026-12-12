@@ -2892,6 +2892,19 @@ open class Element: Node {
             }
         } else {
             accum.append(UTF8Arrays.tagEnd)
+            // HTML parsing consumes one initial line feed after these start tags.
+            // Empty text nodes emit nothing, but a comment or element ends that rule.
+            if (_tag.tagId == .pre || _tag.tagId == .listing || _tag.tagId == .textarea),
+               elementNamespace == .html, out.syntax() == .html {
+                for child in childNodes {
+                    guard let text = child as? TextNode else { break }
+                    guard let first = text.wholeTextSlice().first else { continue }
+                    if first == TokeniserStateVars.newLineByte || first == TokeniserStateVars.carriageReturnByte {
+                        accum.append(UTF8Arrays.newline)
+                    }
+                    break
+                }
+            }
         }
     }
     
