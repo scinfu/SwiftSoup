@@ -2826,12 +2826,17 @@ open class Element: Node {
     }
     
     /**
-     Get the value of a form element (input, textarea, etc).
+     Get the value of a form element (input, textarea, option, etc).
+     An option without a `value` attribute uses its text as the value.
      - returns: the value of the form element, or empty string if not set.
      */
     @inline(__always)
     public func val() throws -> String {
         if _tag.tagId == .textarea {
+            return try text()
+        } else if _tag.tagId == .option && !hasAttr(UTF8Arrays.value) {
+            // HTML uses the option's text as its submitted value when the
+            // value attribute is absent. An explicitly empty value remains empty.
             return try text()
         } else {
             return try attr("value")
