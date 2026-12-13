@@ -2,6 +2,30 @@ import XCTest
 @testable import SwiftSoup
 
 final class SelectorCacheSnapshotTest: XCTestCase {
+    func testQueryWindowCountsThroughWraparoundAndReset() {
+        for size in [1, 3, 512] {
+            let stats = SelectorQueryStats(windowSize: size)
+            var recent: [(String, Bool)] = []
+            for i in 0..<(size * 3 + 5) {
+                if i == size + 2 {
+                    stats.reset()
+                    recent.removeAll()
+                    XCTAssertEqual(stats.totalCount(), 0)
+                    XCTAssertEqual(stats.uniqueCount(), 0)
+                    XCTAssertEqual(stats.hitsInWindow(), 0)
+                }
+                let query = "#item\(i % 7)"
+                let hit = i % 3 == 1
+                stats.record(query, hit: hit)
+                recent.append((query, hit))
+                if recent.count > size { recent.removeFirst() }
+                XCTAssertEqual(stats.totalCount(), recent.count)
+                XCTAssertEqual(stats.uniqueCount(), Set(recent.map { $0.0 }).count)
+                XCTAssertEqual(stats.hitsInWindow(), recent.filter { $0.1 }.count)
+            }
+        }
+    }
+
     func testDescendantCacheFollowsMovedAncestor() throws {
         let destination = try SwiftSoup.parse("<aside></aside>")
         let root: Element
