@@ -208,4 +208,39 @@ class StringUtilTest: XCTestCase {
         XCTAssertEqual("mailto:mail@example.com?subject=Job%20Requisition%5BNID%5D", StringUtil.resolve("", relUrl: source1))
         XCTAssertEqual("https://example.com?foo=one%20two%5B", StringUtil.resolve("", relUrl: source2))
     }
+
+    func testResolvePreservesQueryEscapesWithABase() throws {
+        let base = "https://example.com/docs/"
+        let reference = "search?q=one%20two[0]&next=a%26b%3Dc%2Fd#results"
+        let expected = base + "search?q=one%20two%5B0%5D&next=a%26b%3Dc%2Fd#results"
+        XCTAssertEqual(StringUtil.resolve(base, relUrl: reference), expected)
+        XCTAssertEqual(StringUtil.resolve(try XCTUnwrap(URL(string: base)), relUrl: reference)?.absoluteString, expected)
+        XCTAssertEqual(StringUtil.resolve(base, relUrl: base + reference), expected)
+    }
+
+    func testResolveKeepsEncodedDelimitersAndFragmentsSeparate() {
+        for url in [
+            "https://example.com/?q=a%26b%3Dc%2Fd%2B%3F%23&next=2#results",
+            "https://example.com/path#section?x=y",
+            "https://example.com/path?#fragment",
+            "mailto:mail@example.com?subject=A%26B%3DC"
+        ] {
+            XCTAssertEqual(StringUtil.resolve("", relUrl: url), url)
+            XCTAssertEqual(StringUtil.resolve("relative", relUrl: url), url)
+        }
+    }
+
+    func testResolveInheritsEscapedBaseQueryForFragmentLinks() throws {
+        let base = "https://example.com/path?q=one%20two[]"
+        let doc = try SwiftSoup.parse("<a href='#results'>Jump</a>", base)
+        XCTAssertEqual(try doc.select("a").attr("abs:href"), "https://example.com/path?q=one%20two%5B%5D#results")
+    }
+
+    func testResolveEscapesRawQueryBytesOnlyOnce() {
+        let url = "https://example.com/?q=café %2B+100%&tag[]=a%26b#top"
+        let expected = "https://example.com/?q=caf%C3%A9%20%2B+100%25&tag%5B%5D=a%26b#top"
+        XCTAssertEqual(StringUtil.resolve("", relUrl: url), expected)
+        XCTAssertEqual(StringUtil.resolve("https://other.example/", relUrl: url), expected)
+        XCTAssertEqual(StringUtil.resolve("", relUrl: expected), expected)
+    }
 }
