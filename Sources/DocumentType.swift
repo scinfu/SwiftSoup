@@ -114,19 +114,30 @@ public class DocumentType: Node {
             }
         }
 
-        if (has(DocumentType.PUBLIC_ID)) {
-            if let slice = attributes?.valueSliceCaseSensitive(DocumentType.PUBLIC_ID), !slice.isEmpty {
-                accum.append(" \"").append(slice).append("\"")
-            }
+        let keyword = attributes?.valueSliceCaseSensitive(DocumentType.PUB_SYS_KEY)?.toArray() ?? []
+        let isPublic = keyword.equalsIgnoreCase(string: DocumentType.PUBLIC_KEY)
+        let isSystem = keyword.equalsIgnoreCase(string: DocumentType.SYSTEM_KEY)
+        let publicID = attributes?.valueSliceCaseSensitive(DocumentType.PUBLIC_ID) ?? .empty
+        let systemID = attributes?.valueSliceCaseSensitive(DocumentType.SYSTEM_ID) ?? .empty
 
+        // PUBLIC requires its first literal even when it is empty; otherwise
+        // the system identifier is reparsed as the public identifier.
+        if isPublic || has(DocumentType.PUBLIC_ID) {
+            appendQuotedIdentifier(publicID, to: accum)
         }
-        if (has(DocumentType.SYSTEM_ID)) {
-            if let slice = attributes?.valueSliceCaseSensitive(DocumentType.SYSTEM_ID), !slice.isEmpty {
-                accum.append(" \"").append(slice).append("\"")
-            }
-
+        // XML PUBLIC declarations also require a system literal. HTML permits
+        // it to be absent. Preserve whitespace in explicitly supplied literals.
+        if isSystem || (isPublic && (!systemID.isEmpty || out.syntax() == .xml)) || has(DocumentType.SYSTEM_ID) {
+            appendQuotedIdentifier(systemID, to: accum)
         }
         accum.append(">")
+    }
+
+    private func appendQuotedIdentifier(_ identifier: ByteSlice, to accum: StringBuilder) {
+        // DOCTYPE literals do not decode character references, so escaping a
+        // quote as &quot; would change the identifier. Use the other delimiter.
+        let quote: UInt8 = identifier.contains(0x22) && !identifier.contains(0x27) ? 0x27 : 0x22
+        accum.append(" ").append(quote).append(identifier).append(quote)
     }
 
     override func outerHtmlTail(_ accum: StringBuilder, _ depth: Int, _ out: OutputSettings) {
