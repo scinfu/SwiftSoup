@@ -51,6 +51,8 @@ open class Node: Equatable, Hashable {
     
     @usableFromInline
     internal var sourceRangeDirty: Bool = false
+
+    internal var hasExplicitBaseUri = false
     
     @usableFromInline
     internal var sourceBuffer: SourceBuffer? = nil
@@ -98,7 +100,9 @@ open class Node: Equatable, Hashable {
         if element.isInBulkBuild() {
             return
         }
-        element.markQueryIndexesDirty()
+        // Appending an ordinary leaf cannot change which base wins. Avoid a
+        // document-wide lookup on every iteration of an appendElement loop.
+        element.markQueryIndexesDirty(mayChangeBase: element.mayContainHTMLBase)
     }
 
     /// Fast bulk-build parent assignment that avoids `didSet` invalidation overhead.
@@ -411,6 +415,7 @@ open class Node: Equatable, Hashable {
     }
     
     open func getBaseUriUTF8() -> [UInt8] {
+        physicalOwnerDocument()?.refreshHTMLBaseIfNeeded()
         return baseUri ?? []
     }
     
@@ -431,6 +436,7 @@ open class Node: Equatable, Hashable {
             
             func head(_ node: Node, _ depth: Int) throws {
                 node.baseUri = baseUri
+                node.hasExplicitBaseUri = true
                 (node as? Element)?.invalidateSelectorResultCache()
             }
             
@@ -931,8 +937,17 @@ open class Node: Equatable, Hashable {
 
     @inline(__always)
     @usableFromInline
+    internal func documentBeforeDetachment() -> Document? {
+        let document = physicalOwnerDocument()
+        // Once detached, retained nodes can only use their stored URL.
+        document?.refreshHTMLBaseIfNeeded()
+        return document
+    }
+
+    @inline(__always)
+    @usableFromInline
     internal func preserveSourceBufferBeforeDetachment(from parent: Node) {
-        guard let oldSourceBuffer = parent.physicalOwnerDocument()?.sourceBuffer else {
+        guard let oldSourceBuffer = parent.documentBeforeDetachment()?.sourceBuffer else {
             return
         }
         preserveSourceBuffer(oldSourceBuffer)
@@ -941,7 +956,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     @usableFromInline
     internal func preserveSourceBufferAcrossDocumentAdoption(to newParent: Node) {
-        guard let oldDoc = physicalOwnerDocument(),
+        guard let oldDoc = documentBeforeDetachment(),
               let oldSourceBuffer = oldDoc.sourceBuffer else {
             return
         }
@@ -1003,8 +1018,8 @@ open class Node: Equatable, Hashable {
         reindexChildren(index)
         out.parentNode = nil
         markSourceDirty()
-        if out is Element, let element = self as? Element {
-            element.markQueryIndexesDirty()
+        if let removed = out as? Element, let element = self as? Element {
+            element.markQueryIndexesDirty(mayChangeBase: removed.mayContainHTMLBase)
         }
         bumpTextMutationVersion()
     }
@@ -1097,7 +1112,7 @@ open class Node: Equatable, Hashable {
         for oldParent in parentsOrder {
             guard let group = groupedByParent[ObjectIdentifier(oldParent)] else { continue }
             let oldParentBulk = oldParent.isInBulkBuild()
-            let oldDoc = oldParent.physicalOwnerDocument()
+            let oldDoc = oldParent.documentBeforeDetachment()
             let preserveBuffer: SourceBuffer? = (oldDoc != nil && oldDoc !== targetDoc) ? oldDoc?.sourceBuffer : nil
             var removedIds = Set<ObjectIdentifier>()
             removedIds.reserveCapacity(group.count)
@@ -1366,7 +1381,7 @@ open class Node: Equatable, Hashable {
             for node in nodes { try node.remove() }
             return
         }
-        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let oldSourceBuffer = documentBeforeDetachment()?.sourceBuffer
         var removedCount = 0
         for node in nodes where node.parentNode === self {
             if let oldSourceBuffer {
@@ -1456,7 +1471,7 @@ open class Node: Equatable, Hashable {
             versionBumps += promotedCount == 0 ? 1 : (promotedCount + 2)
         }
 
-        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let oldSourceBuffer = documentBeforeDetachment()?.sourceBuffer
         let selfBulk = isInBulkBuild()
         var rebuilt: [Node] = []
         rebuilt.reserveCapacity((childNodes.count - firstIndex) - targetIds.count + totalPromoted)
@@ -2037,7 +2052,10 @@ open class Node: Equatable, Hashable {
         } else {
             clone.attributes = nil
         }
+        // Only the top-level copy needs to flush pending changes.
+        if copyChildren { physicalOwnerDocument()?.refreshHTMLBaseIfNeeded() }
         clone.baseUri = baseUri
+        clone.hasExplicitBaseUri = hasExplicitBaseUri
         if copyChildren {
             clone.childNodes = childNodes
         } else {

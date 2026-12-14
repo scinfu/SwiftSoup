@@ -50,7 +50,8 @@ class HtmlTreeBuilder: TreeBuilder {
     private var _state: HtmlTreeBuilderState = HtmlTreeBuilderState.Initial // the current state
     private var _originalState: HtmlTreeBuilderState = HtmlTreeBuilderState.Initial // original / marked state
     
-    private var baseUriSetFromDoc: Bool = false
+    // Saved on the first active <base href>, even if its URL is unusable.
+    private var fallbackBaseUri: [UInt8]?
     private var headElement: Element? // the current head element
     private var formElement: FormElement? // the current form element
     private var fragmentContextForm: FormElement? // external form whose associations commit only after fragment parsing succeeds
@@ -101,7 +102,7 @@ class HtmlTreeBuilder: TreeBuilder {
         templateModes.removeAll(keepingCapacity: true)
         _state = .Initial
         _originalState = .Initial
-        baseUriSetFromDoc = false
+        fallbackBaseUri = nil
         headElement = nil
         formElement = nil
         contextElement = nil
@@ -146,10 +147,12 @@ class HtmlTreeBuilder: TreeBuilder {
         stackTrackingDirty = true
     }
 
-    func parseFragment(_ inputFragment: [UInt8], _ context: Element?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) throws -> Array<Node> {
+    func parseFragment(_ inputFragment: [UInt8], _ context: Element?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings, forMutation: Bool = false) throws -> Array<Node> {
         // context may be null
         _state = HtmlTreeBuilderState.Initial
         initialiseParse(inputFragment, baseUri, errors, settings)
+        // For DOM edits the destination decides which base wins after insertion.
+        doc.hasExplicitBaseUri = forMutation
         defer {
             constructingFragment = false
             stackTrackingDirty = true
@@ -351,17 +354,17 @@ class HtmlTreeBuilder: TreeBuilder {
         return baseUri
     }
     
-    func maybeSetBaseUri(_ base: Element) throws {
-        if (baseUriSetFromDoc) { // only listen to the first <base href> in parse
+    func maybeSetBaseUri(_ base: Element) {
+        guard !doc.hasExplicitBaseUri, !hasTemplateMode() else { return }
+        // Every base element resolves its own href against the original URL.
+        // Only the first one with an href can change other nodes' base URI.
+        if let fallbackBaseUri {
+            base.baseUri = fallbackBaseUri
             return
         }
-        
-        let href: [UInt8] = try base.absUrl(UTF8Arrays.href)
-        if (!href.isEmpty) { // ignore <base target> etc
-            baseUri = href
-            baseUriSetFromDoc = true
-            try doc.setBaseUri(href) // set on the doc so doc.createElement(Tag) will get updated base, and to update all descendants
-        }
+        fallbackBaseUri = baseUri
+        baseUri = doc.resolvedHTMLBase(base)
+        doc.applyHTMLBase(baseUri)
     }
     
     func isFragmentParsing() -> Bool {
