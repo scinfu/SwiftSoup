@@ -217,7 +217,7 @@ class HtmlTreeBuilder: TreeBuilder {
         try runParser()
         if let fragmentContextForm {
             for element in pendingFragmentFormAssociations {
-                fragmentContextForm.addElement(element)
+                fragmentContextForm.addParsedControl(element)
             }
         }
         if (context != nil && root != nil) {
@@ -694,11 +694,11 @@ class HtmlTreeBuilder: TreeBuilder {
         }
         
         // connect form controls to their form element
-        if let n = (node as? Element), n.tag().isFormListed(), !hasTemplateMode() {
+        if let n = (node as? Element), n.tag().isFormListed(), n.namespace() == .html, !hasTemplateMode() {
             if constructingFragment, let formElement, formElement === fragmentContextForm {
                 pendingFragmentFormAssociations.append(n)
             } else {
-                formElement?.addElement(n)
+                formElement?.addParsedControl(n)
             }
         }
     }
