@@ -10,6 +10,13 @@ import SwiftSoup
 
 class AttributesTest: XCTestCase {
 
+    func testDatasetKeepsCombiningMarksImmediatelyAfterPrefix() throws {
+        let attributes = Attributes()
+        try attributes.put("data-name", "plain")
+        try attributes.put("data-\u{0301}name", "accented")
+        XCTAssertEqual(attributes.dataset(), ["name": "plain", "\u{0301}name": "accented"])
+    }
+
     func testHtml() {
 		let a: Attributes = Attributes()
 		do {

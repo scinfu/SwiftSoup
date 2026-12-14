@@ -261,6 +261,7 @@ public class XmlTreeBuilder: TreeBuilder {
         let elementDepth = stack.count
         let pushedXmlns = el.attributes.map { pushXmlnsDeclarations(from: $0, depth: elementDepth) } ?? false
         el.elementNamespace = resolveElementNamespace(for: el.tagNameUTF8())
+        el.usesXMLAttributeNames = true
         if let range = startTag.sourceRange {
             if isSelfClosing {
                 el.setSourceRange(range, complete: true)

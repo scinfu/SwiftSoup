@@ -440,6 +440,18 @@ open class Attributes: NSCopying {
         return attributes.firstIndex(where: { $0.keySlice == key })
     }
 
+    /// Use the same first match as getIgnoreCaseSlice, retaining its original spelling.
+    internal func existingKeyIgnoringCase(_ key: [UInt8]) -> [UInt8]? {
+        ensureMaterialized()
+        let trimmed = ByteSlice.fromArray(key).trim()
+        if !Self.disableLowercasedKeyIndex, shouldBuildKeyIndex() {
+            ensureLowercasedKeyIndex()
+            guard let index = lowercasedKeyIndex?[trimmed.lowercased()] else { return nil }
+            return attributes[index].keySlice.toArray()
+        }
+        return attributes.first(where: { equalsIgnoreCase($0.keySlice, trimmed) })?.keySlice.toArray()
+    }
+
     /// O(1) identity membership check for attribute mutation notifications when the key did not change.
     @inline(__always)
     internal func containsAttributeIdentity(_ target: Attribute, keyChanged: Bool) -> Bool {
@@ -1353,7 +1365,8 @@ open class Attributes: NSCopying {
         var result: [String: String] = [:]
         result.reserveCapacity(attributes.count)
         for attr in attributes where attr.isDataAttribute() {
-            let key = attr.getKey().substring(prefixLength)
+            // The first scalar after "data-" can combine with the hyphen.
+            let key = String(decoding: attr.getKey().utf8.dropFirst(prefixLength), as: UTF8.self)
             let value = String(decoding: attr.valueSliceMaterialized(), as: UTF8.self)
             result[key] = value
         }
