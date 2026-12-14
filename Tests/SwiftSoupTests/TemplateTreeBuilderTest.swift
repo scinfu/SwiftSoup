@@ -120,6 +120,25 @@ final class TemplateTreeBuilderTest: XCTestCase {
         XCTAssertEqual(try reparse.select("svg source").size(), 1)
     }
 
+    func testForeignEndTagsCompleteOnlyTheMatchingSourceRange() throws {
+        let gradient = "<linearGradient id='gradient'><stop offset='0'/></linearGradient>"
+        let svg = "<svg viewBox='0 0 1 1'>" + gradient + "</svg>"
+        let math = "<math><mi id='x'>x</mi></math>"
+        let doc = try parse(svg + math)
+        for (query, expected) in [("svg", svg), ("#gradient", gradient), ("math", math)] {
+            let element = try XCTUnwrap(doc.select(query).first())
+            XCTAssertTrue(element.sourceRangeIsComplete, query)
+            XCTAssertEqual(try element.outerHtml(), expected, query)
+        }
+        try doc.select("stop").attr("offset", "1")
+        let updated = try XCTUnwrap(doc.select("svg").first()).outerHtml()
+        XCTAssertEqual(try SwiftSoup.parse(updated).select("stop").attr("offset"), "1")
+
+        let unclosed = try parse("<svg><g><path></g></svg>")
+        XCTAssertFalse(try XCTUnwrap(unclosed.select("path").first()).sourceRangeIsComplete)
+        XCTAssertTrue(try XCTUnwrap(unclosed.select("g").first()).sourceRangeIsComplete)
+    }
+
     func testSVGTitleFragmentUsesHTMLIntegrationWithoutRCDATA() throws {
         let doc = try parse("<svg><title id='title'></title></svg>")
         let title = try XCTUnwrap(doc.getElementById("title"))

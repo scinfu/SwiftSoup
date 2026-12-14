@@ -122,15 +122,10 @@ public class XmlTreeBuilder: TreeBuilder {
         while start < end && isASCIIWhitespace(bytes[start]) { start += 1 }
         while end > start && isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
         let len = end - start
-        guard len >= 5 else { return false }
-        guard (bytes[start] | 0x20) == 120 else { return false }
-        guard (bytes[start + 1] | 0x20) == 109,
-              (bytes[start + 2] | 0x20) == 108,
-              (bytes[start + 3] | 0x20) == 110,
-              (bytes[start + 4] | 0x20) == 115 else {
-            return false
-        }
-        return len == 5 || bytes[start + 5] == 58 // ':'
+        // Attribute names have already been normalized according to the parser
+        // settings. In case-preserving XML, XMLNS is an ordinary attribute.
+        guard len >= 5, bytes[start..<end].starts(with: "xmlns".utf8) else { return false }
+        return len == 5 || (len > 6 && bytes[start + 5] == 58) // ':' and a nonempty prefix
     }
 
     @inline(__always)
@@ -154,7 +149,11 @@ public class XmlTreeBuilder: TreeBuilder {
     }
 
     @inline(__always)
-    private static func asciiLowercased(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
+    private func namespacePrefix(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
+        // Only fold when one side of the binding has already lost its case.
+        if settings.preservesTagCase() && settings.preservesAttributeCase() {
+            return Array(bytes)
+        }
         var out: [UInt8] = []
         out.reserveCapacity(bytes.count)
         for b in bytes {
@@ -185,7 +184,7 @@ public class XmlTreeBuilder: TreeBuilder {
                 currentDefaultNamespace = ns
                 pushedAny = true
             } else {
-                let prefix = Self.asciiLowercased(key[(start + 6)..<end])
+                let prefix = namespacePrefix(key[(start + 6)..<end])
                 if sawPrefixes == nil {
                     sawPrefixes = [prefix]
                 } else if !sawPrefixes!.insert(prefix).inserted {
@@ -223,7 +222,7 @@ public class XmlTreeBuilder: TreeBuilder {
     private func resolveElementNamespace(for tagNameUTF8: [UInt8]) -> Element.Namespace {
         if let colonIndex = tagNameUTF8.firstIndex(of: 58) { // ':'
             guard !prefixNamespaceStacks.isEmpty else { return .other }
-            let prefix = Self.asciiLowercased(tagNameUTF8[..<colonIndex])
+            let prefix = namespacePrefix(tagNameUTF8[..<colonIndex])
             return prefixNamespaceStacks[prefix]?.last?.namespace ?? .other
         }
         return currentDefaultNamespace
@@ -401,10 +400,25 @@ public class XmlTreeBuilder: TreeBuilder {
         }
     }
     
-    func parseFragment(_ inputFragment: [UInt8], _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) throws -> Array<Node> {
+    func parseFragment(_ inputFragment: [UInt8], _ baseUri: [UInt8], _ errors: ParseErrorList,
+                       _ settings: ParseSettings, context: Element? = nil) throws -> Array<Node> {
         beginBulkAppend()
         defer { endBulkAppend() }
         initialiseParse(inputFragment, baseUri, errors, settings)
+        if let context {
+            // Replay live declarations from outermost to innermost. Depth zero
+            // is below every fragment element, so closing a top-level element
+            // restores the insertion context for the next sibling.
+            var declarations: [Attributes] = []
+            var current: Element? = context
+            while let element = current, !(element is Document) {
+                if let attributes = element.attributes { declarations.append(attributes) }
+                current = element.parentNode as? Element
+            }
+            for attributes in declarations.reversed() {
+                _ = pushXmlnsDeclarations(from: attributes, depth: 0)
+            }
+        }
         try runParser()
         return doc.getChildNodes()
     }
