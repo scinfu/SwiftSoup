@@ -2,6 +2,106 @@ import XCTest
 import SwiftSoup
 
 final class HtmlTreeBuilderConformanceTest: XCTestCase {
+    func testHorizontalRuleClosesParagraphBeforeInsertion() throws {
+        for settings in [ParseSettings.htmlDefault, .preserveCase] {
+            let document = try Parser.htmlParser().settings(settings).parseInput("<p>before<hR>after", "")
+            let body = try XCTUnwrap(document.body())
+
+            XCTAssertEqual(body.children().map { $0.tagName().lowercased() }, ["p", "hr"])
+            XCTAssertEqual(try body.child(0).text(), "before")
+            XCTAssertEqual((body.getChildNodes().last as? TextNode)?.getWholeText(), "after")
+        }
+    }
+
+    func testHorizontalRuleLeavesFormattingForFollowingText() throws {
+        for endTag in ["", "</p>"] {
+            let document = try SwiftSoup.parse("<p><b>before\(endTag)<hr>after")
+            let body = try XCTUnwrap(document.body())
+
+            XCTAssertEqual(body.children().map { $0.tagName() }, ["p", "hr", "b"], endTag)
+            XCTAssertEqual(try body.child(0).text(), "before", endTag)
+            XCTAssertEqual(try body.children().last()?.text(), "after", endTag)
+        }
+    }
+
+    func testHorizontalRuleDoesNotCloseParagraphAcrossButton() throws {
+        let document = try SwiftSoup.parse("<p><button>one<hr>two</button>three")
+        let rule = try XCTUnwrap(document.select("hr").first())
+
+        XCTAssertEqual(rule.parent()?.tagName(), "button")
+        XCTAssertEqual(rule.parent()?.parent()?.tagName(), "p")
+    }
+
+    func testPlaintextClosesParagraphAndKeepsLiteralMarkup() throws {
+        let document = try SwiftSoup.parse("<p>before<plaintext>after<b>literal</b>")
+        let body = try XCTUnwrap(document.body())
+        let plaintext = try XCTUnwrap(document.select("plaintext").first())
+
+        XCTAssertTrue(plaintext.parent() === body)
+        XCTAssertEqual(try body.child(0).text(), "before")
+        XCTAssertEqual(try plaintext.text(), "after<b>literal</b>")
+    }
+
+    func testEmbedReconstructsFormattingAfterParagraph() throws {
+        let document = try SwiftSoup.parse("<p><b>before</p><embed>after")
+        let embed = try XCTUnwrap(document.select("embed").first())
+
+        XCTAssertEqual(embed.parent()?.tagName(), "b")
+        XCTAssertEqual(try embed.parent()?.text(), "after")
+    }
+
+    func testHeadingRechecksCurrentElementAfterClosingParagraph() throws {
+        let document = try SwiftSoup.parse("<h1><p>one<h2>two")
+        let body = try XCTUnwrap(document.body())
+
+        XCTAssertEqual(body.children().map { $0.tagName() }, ["h1", "h2"])
+        XCTAssertEqual(try body.child(0).text(), "one")
+    }
+
+    func testSelectClosesOptionAndGroupBeforeSibling() throws {
+        for (separator, expected) in [
+            ("<optgroup>", ["optgroup", "optgroup"]),
+            ("</optgroup>", ["optgroup", "option"]),
+            ("<hr>", ["optgroup", "hr", "option"])
+        ] {
+            let document = try SwiftSoup.parse("<select><optgroup><option>one\(separator)<option>two</select>")
+            let select = try XCTUnwrap(document.select("select").first())
+
+            XCTAssertEqual(select.children().map { $0.tagName() }, expected, separator)
+            XCTAssertEqual(try select.child(0).text(), "one", separator)
+        }
+    }
+
+    func testTableBoundariesCloseSelectAndReprocessCellTokens() throws {
+        for separator in ["<td>", "</td><td>", "</tr><tr><td>", "<template></template><td>"] {
+            let document = try SwiftSoup.parse("<table><tr><td><select><option>one\(separator)two</tr></table>")
+            let cells = try document.select("td")
+
+            XCTAssertEqual(try cells.map { try $0.text() }, ["one", "two"], separator)
+            XCTAssertEqual(try document.select("option").text(), "one", separator)
+        }
+    }
+
+    func testRubyAnnotationsRespectImpliedEndTagsAndContainers() throws {
+        for settings in [ParseSettings.htmlDefault, .preserveCase] {
+            let document = try Parser.htmlParser().settings(settings).parseInput(
+                "<ruby><rb>東<rb>京<RTC id='readings'><rt>とう<rt>きょう<rtc><rt>Tokyo</ruby>", ""
+            )
+            let ruby = try XCTUnwrap(document.select("ruby").first())
+            let container = try XCTUnwrap(document.getElementById("readings"))
+
+            XCTAssertEqual(ruby.children().map { $0.tagName().lowercased() }, ["rb", "rb", "rtc", "rtc"])
+            XCTAssertEqual(try container.children().map { try $0.text() }, ["とう", "きょう"])
+        }
+    }
+
+    func testRubyAnnotationTagsAreInsertedOutsideRuby() throws {
+        let document = try SwiftSoup.parse("<rp>(</rp><rt>reading</rt><rp>)</rp>")
+        let body = try XCTUnwrap(document.body())
+
+        XCTAssertEqual(body.children().map { $0.tagName() }, ["rp", "rt", "rp"])
+    }
+
     func testDialogMainAndSearchStartTagsCloseAnOpenParagraph() throws {
         for tag in ["dialog", "main", "search"] {
             let document = try SwiftSoup.parse("<p id='paragraph'>before<\(tag) id='block'>inside</\(tag)>after")

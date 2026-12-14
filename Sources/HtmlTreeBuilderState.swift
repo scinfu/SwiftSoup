@@ -686,6 +686,34 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         try tb.processEndTag(UTF8Arrays.p)
                     }
                 }
+                func insertHeading() throws {
+                    try closePIfInButtonScope()
+                    if let id = tb.currentElement()?._tag.tagId, Constants.Headings.containsTagId(id) {
+                        tb.error(self)
+                        tb.pop()
+                    }
+                    try tb.insert(startTag)
+                }
+                func insertHorizontalRule() throws {
+                    try closePIfInButtonScope()
+                    try tb.insertEmpty(startTag)
+                    tb.framesetOk(false)
+                }
+                func insertPlaintext() throws {
+                    try closePIfInButtonScope()
+                    try tb.insert(startTag)
+                    tb.tokeniser.transition(.PLAINTEXT)
+                }
+                func insertRubyChild(allowRTC: Bool) throws {
+                    if try tb.inScope(UTF8Arrays.ruby) {
+                        tb.generateImpliedEndTags(allowRTC ? UTF8Arrays.rtc : nil)
+                    }
+                    if let current = tb.currentElement(), current._tag.tagId != .ruby,
+                       !(allowRTC && current.tagNameNormalUTF8() == UTF8Arrays.rtc) {
+                        tb.error(self)
+                    }
+                    try tb.insert(startTag)
+                }
                 switch startTag.tagId {
                 case .a:
                     if (tb.getActiveFormattingElement(UTF8Arrays.a) != nil) {
@@ -755,12 +783,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     try closePIfInButtonScope()
                     try tb.insert(startTag)
                 case .h1, .h2, .h3, .h4, .h5, .h6:
-                    try closePIfInButtonScope()
-                    if let currentTagId, Constants.Headings.containsTagId(currentTagId) {
-                        tb.error(self)
-                        tb.pop()
-                    }
-                    try tb.insert(startTag)
+                    try insertHeading()
                 case .pre, .listing:
                     try closePIfInButtonScope()
                     try tb.insert(startTag)
@@ -771,18 +794,10 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     try tb.insert(startTag)
                     try tb.insertMarkerToFormattingElements()
                     tb.framesetOk(false)
-                case .embed:
-                    try tb.insertEmpty(startTag)
-                    tb.framesetOk(false)
+                case .rb:
+                    try insertRubyChild(allowRTC: false)
                 case .rp, .rt:
-                    if (try tb.inScope(UTF8Arrays.ruby)) {
-                        tb.generateImpliedEndTags()
-                        if let currentTagId, currentTagId != .ruby {
-                            tb.error(self)
-                            tb.popStackToBefore(UTF8Arrays.ruby) // i.e. close up to but not include name
-                        }
-                        try tb.insert(startTag)
-                    }
+                    try insertRubyChild(allowRTC: true)
                 case .table:
                     if tb.getDocument().quirksMode() != .quirks {
                         try closePIfInButtonScope()
@@ -826,14 +841,12 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     if try !el.attr("type").equalsIgnoreCase(string: "hidden") {
                         tb.framesetOk(false)
                     }
-                case .br, .img:
+                case .br, .embed, .img:
                     try reconstructFormattingIfNeeded()
                     try tb.insertEmpty(startTag)
                     tb.framesetOk(false)
                 case .hr:
-                    try reconstructFormattingIfNeeded()
-                    try tb.insertEmpty(startTag)
-                    tb.framesetOk(false)
+                    try insertHorizontalRule()
                 case .meta, .script, .style, .title:
                     return try tb.process(t, .InHead)
                 case .textarea:
@@ -849,11 +862,14 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     try reconstructFormattingIfNeeded()
                     try tb.insert(startTag)
                     tb.framesetOk(false)
-                    tb.transition(.InSelect)
+                    switch tb.state() {
+                    case .InTable, .InCaption, .InTableBody, .InRow, .InCell:
+                        tb.transition(.InSelectInTable)
+                    default:
+                        tb.transition(.InSelect)
+                    }
                 case .plaintext:
-                    try reconstructFormattingIfNeeded()
-                    try tb.insert(startTag)
-                    tb.tokeniser.transition(.PLAINTEXT)
+                    try insertPlaintext()
                 case .option, .optgroup:
                     if let currentTagId, currentTagId == .option {
                         try tb.processEndTag(UTF8Arrays.option)
@@ -924,14 +940,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             return try tb.process(t, .InHead)
                         }
                         if Constants.Headings.containsTagId(tagId) {
-                            if (try tb.inButtonScope(UTF8Arrays.p)) {
-                                try tb.processEndTag(UTF8Arrays.p)
-                            }
-                            if let currentTagId, Constants.Headings.containsTagId(currentTagId) {
-                                tb.error(self)
-                                tb.pop()
-                            }
-                            try tb.insert(startTag)
+                            try insertHeading()
                             return true
                         }
                         if Constants.InBodyStartPreListing.containsTagId(tagId) {
@@ -963,14 +972,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             return true
                         }
                         if Constants.InBodyStartRuby.containsTagId(tagId) {
-                            if (try tb.inScope(UTF8Arrays.ruby)) {
-                                tb.generateImpliedEndTags()
-                                if let currentTagId, currentTagId != .ruby {
-                                    tb.error(self)
-                                    tb.popStackToBefore(UTF8Arrays.ruby) // i.e. close up to but not include name
-                                }
-                                try tb.insert(startTag)
-                            }
+                            try insertRubyChild(allowRTC: tagId == .rp || tagId == .rt)
                             return true
                         }
                         if Constants.InBodyStartDrop.containsTagId(tagId) {
@@ -1000,6 +1002,10 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try reconstructFormattingIfNeeded()
                             let el: Element = try tb.insert(startTag)
                             try tb.pushActiveFormattingElements(el)
+                        } else if equalsSlice(UTF8Arrays.hr, nameSlice) {
+                            try insertHorizontalRule()
+                        } else if equalsSlice(UTF8Arrays.plaintext, nameSlice) {
+                            try insertPlaintext()
                         } else if Constants.InBodyStartEmptyFormatters.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
                             try tb.insertEmpty(startTag)
@@ -1029,14 +1035,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             tb.framesetOk(false)
                             tb.transition(.InTable)
                         } else if Constants.Headings.contains(nameSlice) {
-                            if (try tb.inButtonScope(UTF8Arrays.p)) {
-                                try tb.processEndTag(UTF8Arrays.p)
-                            }
-                            if let currentTagId, Constants.Headings.containsTagId(currentTagId) {
-                                tb.error(self)
-                                tb.pop()
-                            }
-                            try tb.insert(startTag)
+                            try insertHeading()
                         } else if Constants.InBodyStartPreListing.contains(nameSlice) {
                             if (try tb.inButtonScope(UTF8Arrays.p)) {
                                 try tb.processEndTag(UTF8Arrays.p)
@@ -1078,14 +1077,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try reconstructFormattingIfNeeded()
                             try tb.insert(startTag)
                         } else if Constants.InBodyStartRuby.contains(nameSlice) {
-                            if (try tb.inScope(UTF8Arrays.ruby)) {
-                                tb.generateImpliedEndTags()
-                                if let currentTagId, currentTagId != .ruby {
-                                    tb.error(self)
-                                    tb.popStackToBefore(UTF8Arrays.ruby) // i.e. close up to but not include name
-                                }
-                                try tb.insert(startTag)
-                            }
+                            try insertRubyChild(allowRTC: equalsSlice(UTF8Arrays.rp, nameSlice) || equalsSlice(UTF8Arrays.rt, nameSlice))
                         } else if Constants.InBodyStartDrop.contains(nameSlice) {
                             tb.error(self)
                             return false
@@ -2242,46 +2234,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 return false
             case .StartTag:
                 let start: Token.StartTag = t.asStartTag()
-                let current = tb.currentElement()
-                let currentTagId = current?._tag.tagId ?? .none
                 if start.tagId == .none {
-                    _ = start.normalNameSlice()
-                }
-                if start.tagId == .none {
-                    if start.normalNameEquals(UTF8Arrays.input) || start.normalNameEquals(UTF8Arrays.textarea) {
-                        tb.error(self)
-                        if (try !tb.inSelectScope(UTF8Arrays.select)) {
-                            return false // frag
-                        }
-                        try tb.processEndTag(UTF8Arrays.select)
-                        return try tb.process(start)
-                    }
-                    if start.normalNameEquals(UTF8Arrays.script) {
-                        return try tb.process(t, .InHead)
-                    }
-                    if start.normalNameEquals(UTF8Arrays.html) {
-                        return try tb.process(start, .InBody)
-                    }
-                    if start.normalNameEquals(UTF8Arrays.option) {
-                        if currentTagId == .option {
-                            try tb.processEndTag(UTF8Arrays.option)
-                        }
-                        try tb.insert(start)
-                        break
-                    }
-                    if start.normalNameEquals(UTF8Arrays.optgroup) {
-                        if currentTagId == .option {
-                            try tb.processEndTag(UTF8Arrays.option)
-                        } else if currentTagId == .optgroup {
-                            try tb.processEndTag(UTF8Arrays.optgroup)
-                        }
-                        try tb.insert(start)
-                        break
-                    }
-                    if start.normalNameEquals(UTF8Arrays.select) {
-                        tb.error(self)
-                        return try tb.processEndTag(UTF8Arrays.select)
-                    }
+                    // normalName() also resolves the ID for programmatically supplied tags.
+                    _ = start.normalName()
                 }
                 switch start.tagId {
                 case .input, .textarea:
@@ -2296,17 +2251,22 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 case .html:
                     return try tb.process(start, .InBody)
                 case .option:
-                    if currentTagId == .option {
-                        try tb.processEndTag(UTF8Arrays.option)
+                    if tb.currentElement()?._tag.tagId == .option {
+                        tb.pop()
                     }
                     try tb.insert(start)
-                case .optgroup:
-                    if currentTagId == .option {
-                        try tb.processEndTag(UTF8Arrays.option)
-                    } else if currentTagId == .optgroup {
-                        try tb.processEndTag(UTF8Arrays.optgroup)
+                case .optgroup, .hr:
+                    if tb.currentElement()?._tag.tagId == .option {
+                        tb.pop()
                     }
-                    try tb.insert(start)
+                    if tb.currentElement()?._tag.tagId == .optgroup {
+                        tb.pop()
+                    }
+                    if start.tagId == .hr {
+                        try tb.insertEmpty(start)
+                    } else {
+                        try tb.insert(start)
+                    }
                 case .select:
                     tb.error(self)
                     return try tb.processEndTag(UTF8Arrays.select)
@@ -2330,45 +2290,14 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 let current = tb.currentElement()
                 let currentTagId = current?._tag.tagId ?? .none
                 if end.tagId == .none {
-                    _ = end.normalNameSlice()
-                }
-                if end.tagId == .none {
-                    if end.normalNameEquals(UTF8Arrays.optgroup) {
-                        if currentTagId == .option && current != nil && tb.aboveOnStack(current!) != nil && tb.aboveOnStack(current!)?._tag.tagId == .optgroup {
-                            try tb.processEndTag(UTF8Arrays.option)
-                        }
-                        if currentTagId == .optgroup {
-                            tb.pop()
-                        } else {
-                            tb.error(self)
-                        }
-                        break
-                    }
-                    if end.normalNameEquals(UTF8Arrays.option) {
-                        if currentTagId == .option {
-                            tb.pop()
-                        } else {
-                            tb.error(self)
-                        }
-                        break
-                    }
-                    if end.normalNameEquals(UTF8Arrays.select) {
-                        if (try !tb.inSelectScope(UTF8Arrays.select)) {
-                            tb.error(self)
-                            return false
-                        } else {
-                            tb.popStackToClose(UTF8Arrays.select)
-                            tb.resetInsertionMode()
-                        }
-                        break
-                    }
+                    _ = end.normalName()
                 }
                 switch end.tagId {
                 case .optgroup:
-                    if currentTagId == .option && current != nil && tb.aboveOnStack(current!) != nil && tb.aboveOnStack(current!)?._tag.tagId == .optgroup {
-                        try tb.processEndTag(UTF8Arrays.option)
+                    if currentTagId == .option, let current, tb.aboveOnStack(current)?._tag.tagId == .optgroup {
+                        tb.pop()
                     }
-                    if currentTagId == .optgroup {
+                    if tb.currentElement()?._tag.tagId == .optgroup {
                         tb.pop()
                     } else {
                         tb.error(self)
@@ -2401,47 +2330,15 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
             }
             return true
         case .InSelectInTable:
-            if t.isStartTag() {
-                let startTag = t.asStartTag()
-                switch startTag.tagId {
-                case .caption, .table, .tbody, .tfoot, .thead, .tr, .td, .th:
-                    tb.error(self)
-                    try tb.processEndTag(UTF8Arrays.select)
-                    return try tb.process(t)
-                default:
-                    break
-                }
-            }
-            if t.startTagNormalNameIn(TagSets.tableMix8) {
-                tb.error(self)
-                try tb.processEndTag(UTF8Arrays.select)
-                return try tb.process(t)
-            } else if t.isEndTag() {
-                let endTag = t.asEndTag()
-                switch endTag.tagId {
-                case .caption, .table, .tbody, .tfoot, .thead, .tr, .td, .th:
-                    tb.error(self)
-                    if try tb.inTableScope(t.asEndTag().normalName()!) {
-                        try tb.processEndTag(UTF8Arrays.select)
-                        return try (tb.process(t))
-                    } else {
-                        return false
-                    }
-                default:
-                    break
-                }
-                if t.endTagNormalNameIn(TagSets.tableMix8) {
-                    tb.error(self)
-                    if try tb.inTableScope(t.asEndTag().normalName()!) {
-                        try tb.processEndTag(UTF8Arrays.select)
-                        return try (tb.process(t))
-                    } else {
-                        return false
-                    }
-                }
+            guard t.startTagNormalNameIn(TagSets.tableMix8) || t.endTagNormalNameIn(TagSets.tableMix8) else {
                 return try tb.process(t, .InSelect)
             }
-            return try tb.process(t, .InSelect)
+            tb.error(self)
+            if t.isEndTag() {
+                guard let name = t.asEndTag().normalName(), try tb.inTableScope(name) else { return false }
+            }
+            guard try tb.processEndTag(UTF8Arrays.select) else { return false }
+            return try tb.process(t)
         case .AfterBody:
             if (HtmlTreeBuilderState.isWhitespace(t)) {
                 return try tb.process(t, .InBody)
@@ -2668,11 +2565,11 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
         fileprivate static let DdDt = ParsingStrings(["dd", "dt"])
         fileprivate static let Formatters = ParsingStrings(["b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u"])
         fileprivate static let InBodyStartApplets = ParsingStrings(["applet", "marquee", "object"])
-        fileprivate static let InBodyStartEmptyFormatters = ParsingStrings(["area", "br", "embed", "hr", "img", "keygen", "wbr"])
+        fileprivate static let InBodyStartEmptyFormatters = ParsingStrings(["area", "br", "embed", "img", "keygen", "wbr"])
         fileprivate static let InBodyStartMedia = ParsingStrings(["param", "source", "track"])
         fileprivate static let InBodyStartInputAttribs = ParsingStrings(["name", "action", "prompt"])
         fileprivate static let InBodyStartOptions = ParsingStrings(["optgroup", "option"])
-        fileprivate static let InBodyStartRuby = ParsingStrings(["rp", "rt"])
+        fileprivate static let InBodyStartRuby = ParsingStrings(["rb", "rp", "rt", "rtc"])
         fileprivate static let InBodyStartDrop = ParsingStrings(["caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr"])
         fileprivate static let InBodyEndClosers = ParsingStrings(["address", "article", "aside", "blockquote", "button", "center", "details", "dialog", "dir", "div",
                                                              "dl", "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "listing", "menu",
