@@ -2,6 +2,50 @@ import XCTest
 @testable import SwiftSoup
 
 final class PreservedTextWhitespaceTest: XCTestCase {
+    func testLeadingLineFeedsSurviveRebuiltHTML() throws {
+        for tag in ["pre", "listing", "textarea"] {
+            for pretty in [false, true] {
+                let doc = try SwiftSoup.parse("<\(tag)></\(tag)>")
+                doc.outputSettings().prettyPrint(pretty: pretty)
+                let target = try XCTUnwrap(doc.select(tag).first())
+                for value in ["\n", "\rline", "\r\nline", "\n\none  two\n\tthree", "one  two\n\tthree"] {
+                    try target.text(value)
+                    let output = try target.outerHtml()
+                    let reparsed = try XCTUnwrap(SwiftSoup.parse(output).select(tag).first())
+                    XCTAssertEqual(try reparsed.text(trimAndNormaliseWhitespace: false), value, output)
+                }
+            }
+        }
+    }
+
+    func testLeadingLineFeedWithReusedAndRebuiltSource() throws {
+        for tag in ["pre", "listing", "textarea"] {
+            let input = "<\(tag)>\n\nline</\(tag)>"
+            let doc = try SwiftSoup.parse(input)
+            doc.outputSettings().prettyPrint(pretty: false)
+            let target = try XCTUnwrap(doc.select(tag).first())
+            XCTAssertEqual(try target.outerHtml(), input)
+            try target.attr("class", "edited")
+            for html in [try target.outerHtml(), String(decoding: try doc.outerHtmlUTF8WithoutSourceReuse(), as: UTF8.self)] {
+                let reparsed = try XCTUnwrap(SwiftSoup.parse(html).select(tag).first())
+                XCTAssertEqual(try reparsed.text(trimAndNormaliseWhitespace: false), "\nline", html)
+            }
+        }
+    }
+
+    func testOnlyAnInitialHTMLTextTokenNeedsAnExtraLineFeed() throws {
+        let doc = try SwiftSoup.parse("<pre></pre>")
+        doc.outputSettings().prettyPrint(pretty: false)
+        let pre = try XCTUnwrap(doc.select("pre").first())
+        try pre.appendText("").appendText("\nline")
+        XCTAssertEqual(try pre.outerHtml(), "<pre>\n\nline</pre>")
+        try pre.prepend("<!--first-->")
+        XCTAssertEqual(try pre.outerHtml(), "<pre><!--first-->\nline</pre>")
+        try pre.text("\nline")
+        doc.outputSettings().syntax(syntax: .xml)
+        XCTAssertEqual(try pre.outerHtml(), "<pre>\nline</pre>")
+    }
+
     func testPreWhitespaceSurvivesDeepInlineMarkupAndSerialization() throws {
         let text = "a  b\nc\td"
         for depth in [2, 8, 64] {

@@ -96,8 +96,9 @@ final class RcdataMixedCaseEndTagTest: XCTestCase {
                 for bytes in [try document.outerHtmlUTF8(), try document.outerHtmlUTF8WithoutSourceReuse()] {
                     let reparsed = try SwiftSoup.parse(String(decoding: bytes, as: UTF8.self))
                     let value = try XCTUnwrap(reparsed.getElementById("target"))
-                    let roundTripExpected = expected.hasPrefix("\n") ? String(expected.dropFirst()) : expected
-                    XCTAssertEqual(value.textNodes().map { $0.getWholeText() }.joined(), roundTripExpected)
+                    // The first parse consumes one line feed. Rebuilding the
+                    // element after an attribute edit must preserve the rest.
+                    XCTAssertEqual(value.textNodes().map { $0.getWholeText() }.joined(), expected)
                 }
             }
         }
