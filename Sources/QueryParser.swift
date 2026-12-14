@@ -256,6 +256,17 @@ public class QueryParser {
         }
     }
 
+    private func attributeOperand(_ queue: TokenQueue) throws -> String {
+        let value = TokenQueue.trimCssQuery(queue.remainder())
+        let bytes = value.utf8
+        if let quote = bytes.first, quote == 0x22 || quote == 0x27 {
+            guard bytes.count >= 2, bytes.last == quote else {
+                throw Exception.Error(type: .SelectorParseException, Message: "Unclosed quoted attribute value")
+            }
+        }
+        return value
+    }
+
     private func byAttribute() throws {
         let cq: TokenQueue = TokenQueue(tq.chompBalanced("[", "]")) // content queue
         let key: String = cq.consumeToAnySlice(QueryParser.AttributeEvals) // eq, not, start, end, contain, match, (no val)
@@ -270,19 +281,19 @@ public class QueryParser {
             }
         } else {
             if (cq.matchChomp("=")) {
-                evals.append(try Evaluator.AttributeWithValue(key, cq.remainder()))
+                evals.append(try Evaluator.AttributeWithValue(key, attributeOperand(cq)))
             } else if (cq.matchChomp("|=")) {
-                evals.append(try Evaluator.AttributeWithValueDashMatch(key, cq.remainder()))
+                evals.append(try Evaluator.AttributeWithValueDashMatch(key, attributeOperand(cq)))
             } else if (cq.matchChomp("!=")) {
-                evals.append(try Evaluator.AttributeWithValueNot(key, cq.remainder()))
+                evals.append(try Evaluator.AttributeWithValueNot(key, attributeOperand(cq)))
             } else if (cq.matchChomp("^=")) {
-                evals.append(try Evaluator.AttributeWithValueStarting(key, cq.remainder()))
+                evals.append(try Evaluator.AttributeWithValueStarting(key, attributeOperand(cq)))
             } else if (cq.matchChomp("$=")) {
-                evals.append(try Evaluator.AttributeWithValueEnding(key, cq.remainder()))
+                evals.append(try Evaluator.AttributeWithValueEnding(key, attributeOperand(cq)))
             } else if (cq.matchChomp("*=")) {
-                evals.append(try Evaluator.AttributeWithValueContaining(key, cq.remainder()))
+                evals.append(try Evaluator.AttributeWithValueContaining(key, attributeOperand(cq)))
             } else if (cq.matchChomp("~=")) {
-                evals.append( Evaluator.AttributeWithValueMatching(key, Pattern.compile(cq.remainder())))
+                evals.append(try Evaluator.AttributeWithValueMatching(key, selectorPattern(cq.remainder())))
             } else {
                 throw Exception.Error(type: ExceptionType.SelectorParseException, Message: "Could not parse attribute query '\(query)': unexpected token at '\(cq.remainder())'")
             }
@@ -431,16 +442,28 @@ public class QueryParser {
         evals.append(Evaluator.ContainsData(searchText))
     }
 
+    private func selectorPattern(_ regex: String) throws -> Pattern {
+        let pattern = Pattern.compile(regex)
+        do {
+            try pattern.validate()
+        } catch {
+            throw Exception.Error(type: .SelectorParseException,
+                                  Message: "Invalid regular expression in selector: \(regex)")
+        }
+        return pattern
+    }
+
     // :matches(regex), matchesOwn(regex)
     private func matches(_ own: Bool)throws {
         try tq.consume(own ? ":matchesOwn" : ":matches")
         let regex: String = tq.chompBalanced("(", ")") // don't unescape, as regex bits will be escaped
         try Validate.notEmpty(string: regex, msg: ":matches(regex) query must not be empty")
 
-        if (own) {
-            evals.append(Evaluator.MatchesOwn(Pattern.compile(regex)))
+        let pattern = try selectorPattern(regex)
+        if own {
+            evals.append(Evaluator.MatchesOwn(pattern))
         } else {
-            evals.append(Evaluator.Matches(Pattern.compile(regex)))
+            evals.append(Evaluator.Matches(pattern))
         }
     }
 
