@@ -704,7 +704,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func before(_ html: String) throws -> Node {
-        try addSiblingHtml(siblingIndex, html)
+        try addSiblingHtml(siblingPosition(), html)
         return self
     }
     
@@ -717,7 +717,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func before(_ html: [UInt8]) throws -> Node {
-        try addSiblingHtml(siblingIndex, html)
+        try addSiblingHtml(siblingPosition(), html)
         return self
     }
     
@@ -731,9 +731,8 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     open func before(_ node: Node) throws -> Node {
         try Validate.notNull(obj: node)
-        try Validate.notNull(obj: parentNode)
-        
-        try parentNode?.addChildren(siblingIndex, node)
+        let index = try siblingPosition()
+        try parentNode?.addChildren(index, node)
         return self
     }
     
@@ -746,7 +745,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func after(_ html: String) throws -> Node {
-        try addSiblingHtml(siblingIndex + 1, html)
+        try addSiblingHtml(siblingPosition() + 1, html)
         return self
     }
     
@@ -760,9 +759,8 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     open func after(_ node: Node) throws -> Node {
         try Validate.notNull(obj: node)
-        try Validate.notNull(obj: parentNode)
-        
-        try parentNode?.addChildren(siblingIndex+1, node)
+        let index = try siblingPosition()
+        try parentNode?.addChildren(index + 1, node)
         return self
     }
     
@@ -793,7 +791,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func after(html: String) throws -> Node {
-        try addSiblingHtml(siblingIndex + 1, html)
+        try addSiblingHtml(siblingPosition() + 1, html)
         return self
     }
     
@@ -807,9 +805,8 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     open func after(node: Node) throws -> Node {
         try Validate.notNull(obj: node)
-        try Validate.notNull(obj: parentNode)
-        
-        try parentNode?.addChildren(siblingIndex + 1, node)
+        let index = try siblingPosition()
+        try parentNode?.addChildren(index + 1, node)
         return self
     }
     
@@ -873,10 +870,10 @@ open class Node: Equatable, Hashable {
      */
     @discardableResult
     open func unwrap() throws ->Node? {
-        try Validate.notNull(obj: parentNode)
+        let index = try siblingPosition()
         
         let firstChild: Node? = !childNodes.isEmpty ? childNodes[0] : nil
-        try parentNode?.addChildren(siblingIndex, self.childNodesAsArray())
+        try parentNode?.addChildren(index, self.childNodesAsArray())
         try self.remove()
         
         return firstChild
@@ -961,9 +958,28 @@ open class Node: Equatable, Hashable {
         self.parentNode = parentNode
     }
     
+    // setParentNode and copy(parent:) can establish a weak backlink without
+    // inserting the node. The public sibling index can also be stale.
+    @usableFromInline
+    internal func indexOfChild(_ child: Node) -> Int? {
+        let index = child.siblingIndex
+        if childNodes.indices.contains(index), childNodes[index] === child {
+            return index
+        }
+        return childNodes.firstIndex { $0 === child }
+    }
+
+    private func siblingPosition() throws -> Int {
+        guard let index = parentNode?.indexOfChild(self) else {
+            throw Exception.Error(type: .IllegalArgumentException, Message: "Node must be a child of its parent")
+        }
+        return index
+    }
+
     @inlinable
     public func replaceChild(_ out: Node, _ input: Node) throws {
-        try Validate.isTrue(val: out.parentNode === self)
+        // Validate the target before detaching the replacement from its tree.
+        try Validate.isTrue(val: out.parentNode === self && indexOfChild(out) != nil)
         try Validate.notNull(obj: input)
         guard out !== input else { return }
         try validateChildInsertion(input)
@@ -973,7 +989,10 @@ open class Node: Equatable, Hashable {
         }
         out.preserveSourceBufferBeforeDetachment(from: self)
         
-        let index: Int = out.siblingIndex
+        // Removing an earlier sibling may have shifted the target.
+        guard let index = indexOfChild(out) else {
+            throw Exception.Error(type: .IllegalArgumentException, Message: "Replacement target is no longer a child")
+        }
         childNodes[index] = input
         input.setOwnedParentNode(self)
         input.setSiblingIndex(index)
@@ -998,7 +1017,10 @@ open class Node: Equatable, Hashable {
         if preserveSourceBufferOnDetachment {
             out.preserveSourceBufferBeforeDetachment(from: self)
         }
-        let index: Int = out.siblingIndex
+        guard let index = indexOfChild(out) else {
+            out.parentNode = nil
+            return
+        }
         childNodes.remove(at: index)
         reindexChildren(index)
         out.parentNode = nil
@@ -1259,7 +1281,7 @@ open class Node: Equatable, Hashable {
         for input in children.reversed() {
             // The insertion gap belongs to the original list. Removing an earlier
             // sibling shifts that gap left before inserting at it.
-            if input.parentNode === self && input.siblingIndex < insertionIndex {
+            if input.parentNode === self, let oldIndex = indexOfChild(input), oldIndex < insertionIndex {
                 insertionIndex -= 1
             }
             try reparentChildOwned(input)
@@ -1592,11 +1614,8 @@ open class Node: Equatable, Hashable {
      - returns: node siblings. If the node has no parent, returns an empty list.
      */
     open func siblingNodes() -> Array<Node> {
-        if (parentNode == nil) {
-            return Array<Node>()
-        }
-        
-        let nodes: Array<Node> = parentNode!.childNodes
+        guard let parent = parentNode, parent.indexOfChild(self) != nil else { return [] }
+        let nodes = parent.childNodes
         var siblings: Array<Node> = Array<Node>()
         siblings.reserveCapacity(nodes.count - 1)
         for node in nodes where node !== self {
@@ -1609,7 +1628,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     internal func hasSiblingNodes() -> Bool {
         guard let parent = parentNode else { return false }
-        return parent.childNodes.count > 1
+        return parent.childNodes.count > 1 && parent.indexOfChild(self) != nil
     }
     
     /**
@@ -1618,23 +1637,15 @@ open class Node: Equatable, Hashable {
      */
     @inline(__always)
     open func nextSibling() -> Node? {
-        guard let parent = parentNode else {
-            return nil
-        }
-        let nextIndex = siblingIndex + 1
-        let siblings = parent.childNodes
-        guard nextIndex < siblings.count else {
-            return nil
-        }
-        return siblings[nextIndex]
+        guard let parent = parentNode, let index = parent.indexOfChild(self),
+              index + 1 < parent.childNodes.count else { return nil }
+        return parent.childNodes[index + 1]
     }
     
     @inline(__always)
     open func hasNextSibling() -> Bool {
-        guard let parent = parentNode else {
-            return false
-        }
-        return parent.childNodes.count > siblingIndex + 1
+        guard let parent = parentNode, let index = parent.indexOfChild(self) else { return false }
+        return index + 1 < parent.childNodes.count
     }
     
     /**
@@ -1643,15 +1654,8 @@ open class Node: Equatable, Hashable {
      */
     @inline(__always)
     open func previousSibling() -> Node? {
-        if (parentNode == nil) {
-            return nil // root
-        }
-        
-        if siblingIndex > 0 {
-            return parentNode?.childNodes[siblingIndex - 1]
-        } else {
-            return nil
-        }
+        guard let parent = parentNode, let index = parent.indexOfChild(self), index > 0 else { return nil }
+        return parent.childNodes[index - 1]
     }
     
     @inline(__always)
