@@ -786,4 +786,35 @@ class HtmlParserTest: XCTestCase {
         let outer = try XCTUnwrap(doc.getElementById("outer"))
         XCTAssertEqual(try outer.outerHtml(), "<div id=\"outer\"><span>text</span></div>")
     }
+
+    func testFosterParentedNodesAreNotReplayedFromTableSource() throws {
+        // <b> is moved before the table, but its source is inside the table.
+        let doc = try SwiftSoup.parse("<table><b>x</b><tr><td>1</td></tr></table>")
+        doc.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual(try doc.body()!.html(), "<b>x</b><table><tbody><tr><td>1</td></tr></tbody></table>")
+        try doc.select("b").remove()
+        XCTAssertEqual(try doc.body()!.html(), "<table><tbody><tr><td>1</td></tr></tbody></table>")
+
+        // Here the source of <b> is inside the row too.
+        let rows = try SwiftSoup.parse("<div><table><tr><b>x</b><td>1</td></tr></table></div>")
+        rows.outputSettings().prettyPrint(pretty: false)
+        try rows.select("div").addClass("k")
+        XCTAssertEqual(try rows.body()!.html(),
+                       "<div class=\"k\"><b>x</b><table><tbody><tr><td>1</td></tr></tbody></table></div>")
+    }
+
+    func testAdoptionAgencyMovesAreNotReplayedFromSource() throws {
+        let cases: [(html: String, body: String)] = [
+            ("<div><b>1<p>2</b>3</p></div>",
+             "<div class=\"k\"><b>1</b><p><b>2</b>3</p></div>"),
+            ("<div><a href=\"1\">x<div>y<a href=\"2\">w</a></div></div>",
+             "<div class=\"k\"><a href=\"1\">x</a><div><a href=\"1\">y</a><a href=\"2\">w</a></div></div>"),
+        ]
+        for (html, expected) in cases {
+            let doc = try SwiftSoup.parse(html)
+            doc.outputSettings().prettyPrint(pretty: false)
+            try XCTUnwrap(doc.select("div").first()).addClass("k")
+            XCTAssertEqual(try doc.body()!.html(), expected, html)
+        }
+    }
 }
