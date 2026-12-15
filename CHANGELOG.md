@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* With source tracking on (the default) and `prettyPrint(false)`, nodes moved by the HTML parser are no longer printed from stale source. A node fostered out of a table (`<table><b>x</b><tr>`) was printed twice and came back after `remove()`, and a block fixed by the adoption agency (`<div><b>1<p>2</b>3</p></div>`) lost its `<b>` after an edit to the div. The table, its open rows, and the elements above the formatting element now drop their source range when the parser moves nodes out of them, so they are rebuilt from the tree.
 * Extended escape mode no longer writes a character with an entity name that stands for two code points. With an ASCII charset, `≤` was escaped as `&nvle;` (≤ plus U+20D2) and `∩` as `&caps;` (∩ plus U+FE00), so the text changed when it was read back. 40 characters, mostly math symbols, now use a one-code-point name such as `&leq;` or `&cap;`. `EscapeMode.nameForCodepoint` no longer returns such names either.
 * Reject HTML and XML input that would require more than 512 open parsed elements. HTML also limits active formatting entries, including markers, to 512. Parsing reports `IllegalArgumentException`; fragment replacement leaves existing children and form associations intact when parsing fails.
 * `:lt(n)` no longer matches the element `select` was called on, like jsoup. `doc.select(":lt(1)")` no longer returns the document, and `div.select(":lt(1)")` no longer returns the div.
