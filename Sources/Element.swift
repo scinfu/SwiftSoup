@@ -1311,7 +1311,7 @@ open class Element: Node {
      - returns: sibling elements
      */
     public func siblingElements() -> Elements {
-        if (parentNode == nil) {return Elements()}
+        guard parentNode?.indexOfChild(self) != nil else { return Elements() }
         
         let elements: Array<Element>? = parent()?.children().array()
         let siblings: Elements = Elements()
@@ -1387,6 +1387,7 @@ open class Element: Node {
      - returns: the first sibling that is an element (aka the parent's first element child)
      */
     public func firstElementSibling() -> Element? {
+        guard parentNode?.indexOfChild(self) != nil else { return nil }
         // todo: should firstSibling() exclude this?
         let parent = parent()
         if let parent {
@@ -1442,6 +1443,7 @@ open class Element: Node {
      */
     @inline(__always)
     public func lastElementSibling() -> Element? {
+        guard parentNode?.indexOfChild(self) != nil else { return nil }
         let parent = parent()
         if let parent {
             let parentType = type(of: parent)

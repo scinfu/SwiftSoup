@@ -818,12 +818,8 @@ open class Node: Equatable, Hashable {
     
     @inline(__always)
     open func addSiblingHtml(index: Int, _ html: String)throws {
-        try Validate.notNull(obj: html)
-        try Validate.notNull(obj: parentNode)
-        
-        let context: Element? = parent() as? Element
-        let nodes: Array<Node> = try Parser.parseMutationFragment(html.utf8Array, context, getBaseUriUTF8())
-        try parentNode?.addChildren(index, nodes)
+        _ = try siblingPosition()
+        try addSiblingHtml(index, html)
     }
     
     /**
