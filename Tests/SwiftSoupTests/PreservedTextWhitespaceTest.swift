@@ -2,6 +2,18 @@ import XCTest
 @testable import SwiftSoup
 
 final class PreservedTextWhitespaceTest: XCTestCase {
+    func testEditingExistingTextPreservesInitialLineFeedInPatchedHTML() throws {
+        for tag in ["pre", "listing", "textarea"] {
+            let doc = try SwiftSoup.parse("<html><head></head><body><\(tag)>x</\(tag)></body></html>")
+            doc.outputSettings().prettyPrint(pretty: false)
+            let text = try XCTUnwrap(doc.select(tag).first()?.childNode(0) as? TextNode)
+            text.text("\nx")
+            let output = String(decoding: try doc.outerHtmlUTF8(), as: UTF8.self)
+            let reparsed = try XCTUnwrap(SwiftSoup.parse(output).select(tag).first())
+            XCTAssertEqual(try reparsed.text(trimAndNormaliseWhitespace: false), "\nx", output)
+        }
+    }
+
     func testLeadingLineFeedsSurviveRebuiltHTML() throws {
         for tag in ["pre", "listing", "textarea"] {
             for pretty in [false, true] {

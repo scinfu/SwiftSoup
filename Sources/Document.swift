@@ -810,6 +810,13 @@ open class Document: Element {
 
     @usableFromInline
     internal func registerDirtySourceRoot(_ node: Node) {
+        // Editing initial text can change the extra newline emitted by the
+        // start tag. A text-only patch would bypass that serialization rule.
+        if node is TextNode, let parent = node.parentNode as? Element,
+           parent.consumesInitialLineFeed, parent.childNodes.first === node, !parsedAsXml {
+            registerDirtySourceRoot(parent)
+            return
+        }
         let identifier = ObjectIdentifier(node)
         if let registered = dirtySourceRoots[identifier]?.value,
            registered === node,
