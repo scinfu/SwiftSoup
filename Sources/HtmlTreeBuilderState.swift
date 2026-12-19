@@ -342,9 +342,8 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     return try HtmlTreeBuilderState.InBody.process(t, tb)
                 } else if TagSets.baseEtc.containsCaseInsensitive(start) {
                     let el: Element = try tb.insertEmpty(start)
-                    // SwiftSoup special: update base the frist time it is seen
                     if (start.normalNameEquals(UTF8Arrays.base) && el.hasAttr("href")) {
-                        try tb.maybeSetBaseUri(el)
+                        tb.maybeSetBaseUri(el)
                     }
                 } else if start.normalNameEquals(UTF8Arrays.meta) {
                     let _: Element = try tb.insertEmpty(start)
