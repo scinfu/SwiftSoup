@@ -404,6 +404,7 @@ enum TokeniserState: TokeniserStateProtocol {
                        !t.hasAppropriateEndTagAhead(endTagName) {
                         // diverge from spec: got a start tag, but there's no appropriate end tag (</title>), so rather than
                         // consuming to EOF break out here
+                        t.clearTagStart()
                         t.tagPending = t.createTagPending(false).name(endTagName)
                         try t.emitTagPending()
                         r.unconsume() // undo UnicodeScalar.LessThan
@@ -418,6 +419,7 @@ enum TokeniserState: TokeniserStateProtocol {
                           !t.hasAppropriateEndTagAhead(endTagName) {
                     // diverge from spec: got a start tag, but there's no appropriate end tag (</title>), so rather than
                     // consuming to EOF break out here
+                    t.clearTagStart()
                     t.tagPending = t.createTagPending(false).name(endTagName)
                     try t.emitTagPending()
                     r.unconsume() // undo UnicodeScalar.LessThan

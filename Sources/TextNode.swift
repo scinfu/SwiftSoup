@@ -293,10 +293,15 @@ open class TextNode: Node {
 
     private func splitText(head: String, tail: String) throws -> TextNode {
         let tailNode = TextNode(Array(tail.utf8), getBaseUriUTF8())
-        text(head)
         if let parent = parent() {
-            try parent.addChildren(siblingIndex + 1, tailNode)
+            // Validate membership before shortening the original text. A weak
+            // parent link alone does not provide a place to insert the tail.
+            guard let index = parent.indexOfChild(self) else {
+                throw Exception.Error(type: .IllegalArgumentException, Message: "Text node is missing from its parent")
+            }
+            try parent.addChildren(index + 1, tailNode)
         }
+        text(head)
         return tailNode
     }
 

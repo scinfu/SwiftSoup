@@ -2,6 +2,31 @@ import XCTest
 @testable import SwiftSoup
 
 final class TextSplitBoundaryTest: XCTestCase {
+    func testSplitUsesActualPositionAndRejectsBacklinksBeforeChangingText() throws {
+        for bytes in [false, true] {
+            let parent = Element(try Tag.valueOf("span"), "")
+            let first = try parent.appendElement("i")
+            let node = TextNode("日本", "")
+            try parent.appendChild(node)
+            let last = try parent.appendElement("b")
+            node.setSiblingIndex(0)
+            let tail = try bytes ? node.splitText(utf8Offset: 3) : node.splitText(1)
+            XCTAssertTrue(parent.childNode(0) === first)
+            XCTAssertTrue(parent.childNode(1) === node)
+            XCTAssertTrue(parent.childNode(2) === tail)
+            XCTAssertTrue(parent.childNode(3) === last)
+            XCTAssertEqual(try parent.text(), "日本")
+
+            let linked = TextNode("本文", "")
+            try linked.setParentNode(parent)
+            let version = parent.textMutationVersionToken()
+            XCTAssertThrowsError(try bytes ? linked.splitText(utf8Offset: 3) : linked.splitText(1))
+            XCTAssertEqual(linked.getWholeText(), "本文")
+            XCTAssertEqual(parent.childNodeSize(), 4)
+            XCTAssertEqual(parent.textMutationVersionToken(), version)
+        }
+    }
+
     func testCharacterOffsetsUseCharactersRatherThanBytes() throws {
         for value in ["日本語", "A🇯🇵e\u{301}👨‍👩‍👧‍👦Z", "a\r\nb", "éé"] {
             let characters = Array(value)

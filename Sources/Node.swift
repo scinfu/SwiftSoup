@@ -51,6 +51,8 @@ open class Node: Equatable, Hashable {
     
     @usableFromInline
     internal var sourceRangeDirty: Bool = false
+
+    internal var hasExplicitBaseUri = false
     
     @usableFromInline
     internal var sourceBuffer: SourceBuffer? = nil
@@ -98,7 +100,9 @@ open class Node: Equatable, Hashable {
         if element.isInBulkBuild() {
             return
         }
-        element.markQueryIndexesDirty()
+        // Appending an ordinary leaf cannot change which base wins. Avoid a
+        // document-wide lookup on every iteration of an appendElement loop.
+        element.markQueryIndexesDirty(mayChangeBase: element.mayContainHTMLBase)
     }
 
     /// Fast bulk-build parent assignment that avoids `didSet` invalidation overhead.
@@ -411,6 +415,7 @@ open class Node: Equatable, Hashable {
     }
     
     open func getBaseUriUTF8() -> [UInt8] {
+        physicalOwnerDocument()?.refreshHTMLBaseIfNeeded()
         return baseUri ?? []
     }
     
@@ -431,6 +436,7 @@ open class Node: Equatable, Hashable {
             
             func head(_ node: Node, _ depth: Int) throws {
                 node.baseUri = baseUri
+                node.hasExplicitBaseUri = true
                 (node as? Element)?.invalidateSelectorResultCache()
             }
             
@@ -675,7 +681,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     @usableFromInline
     internal func setSourceRangeEnd(_ end: Int) {
-        guard var range = sourceRange else { return }
+        guard var range = sourceRange, end >= range.end else { return }
         range.end = end
         sourceRange = range
         sourceRangeIsComplete = true
@@ -704,7 +710,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func before(_ html: String) throws -> Node {
-        try addSiblingHtml(siblingIndex, html)
+        try addSiblingHtml(siblingPosition(), html)
         return self
     }
     
@@ -717,7 +723,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func before(_ html: [UInt8]) throws -> Node {
-        try addSiblingHtml(siblingIndex, html)
+        try addSiblingHtml(siblingPosition(), html)
         return self
     }
     
@@ -731,9 +737,8 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     open func before(_ node: Node) throws -> Node {
         try Validate.notNull(obj: node)
-        try Validate.notNull(obj: parentNode)
-        
-        try parentNode?.addChildren(siblingIndex, node)
+        let index = try siblingPosition()
+        try parentNode?.addChildren(index, node)
         return self
     }
     
@@ -746,7 +751,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func after(_ html: String) throws -> Node {
-        try addSiblingHtml(siblingIndex + 1, html)
+        try addSiblingHtml(siblingPosition() + 1, html)
         return self
     }
     
@@ -760,19 +765,13 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     open func after(_ node: Node) throws -> Node {
         try Validate.notNull(obj: node)
-        try Validate.notNull(obj: parentNode)
-        
-        try parentNode?.addChildren(siblingIndex+1, node)
+        let index = try siblingPosition()
+        try parentNode?.addChildren(index + 1, node)
         return self
     }
     
     private func addSiblingHtml(_ index: Int, _ html: String) throws {
-        try Validate.notNull(obj: parentNode)
-        
-        let context: Element? = parent() as? Element
-        
-        let nodes: Array<Node> = try Parser.parseMutationFragment(html.utf8Array, context, getBaseUriUTF8())
-        try parentNode?.addChildren(index, nodes)
+        try addSiblingHtml(index, html.utf8Array)
     }
     
     private func addSiblingHtml(_ index: Int, _ html: [UInt8]) throws {
@@ -780,7 +779,7 @@ open class Node: Equatable, Hashable {
         
         let context: Element? = parent() as? Element
         
-        let nodes: Array<Node> = try Parser.parseMutationFragment(html, context, getBaseUriUTF8())
+        let nodes: Array<Node> = try Parser.parseMutationFragment(html, context, context?.getBaseUriUTF8() ?? getBaseUriUTF8())
         try parentNode?.addChildren(index, nodes)
     }
     
@@ -793,7 +792,7 @@ open class Node: Equatable, Hashable {
     @discardableResult
     @inline(__always)
     open func after(html: String) throws -> Node {
-        try addSiblingHtml(siblingIndex + 1, html)
+        try addSiblingHtml(siblingPosition() + 1, html)
         return self
     }
     
@@ -807,20 +806,15 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     open func after(node: Node) throws -> Node {
         try Validate.notNull(obj: node)
-        try Validate.notNull(obj: parentNode)
-        
-        try parentNode?.addChildren(siblingIndex + 1, node)
+        let index = try siblingPosition()
+        try parentNode?.addChildren(index + 1, node)
         return self
     }
     
     @inline(__always)
     open func addSiblingHtml(index: Int, _ html: String)throws {
-        try Validate.notNull(obj: html)
-        try Validate.notNull(obj: parentNode)
-        
-        let context: Element? = parent() as? Element
-        let nodes: Array<Node> = try Parser.parseMutationFragment(html.utf8Array, context, getBaseUriUTF8())
-        try parentNode?.addChildren(index, nodes)
+        _ = try siblingPosition()
+        try addSiblingHtml(index, html)
     }
     
     /**
@@ -873,10 +867,10 @@ open class Node: Equatable, Hashable {
      */
     @discardableResult
     open func unwrap() throws ->Node? {
-        try Validate.notNull(obj: parentNode)
+        let index = try siblingPosition()
         
         let firstChild: Node? = !childNodes.isEmpty ? childNodes[0] : nil
-        try parentNode?.addChildren(siblingIndex, self.childNodesAsArray())
+        try parentNode?.addChildren(index, self.childNodesAsArray())
         try self.remove()
         
         return firstChild
@@ -931,8 +925,17 @@ open class Node: Equatable, Hashable {
 
     @inline(__always)
     @usableFromInline
+    internal func documentBeforeDetachment() -> Document? {
+        let document = physicalOwnerDocument()
+        // Once detached, retained nodes can only use their stored URL.
+        document?.refreshHTMLBaseIfNeeded()
+        return document
+    }
+
+    @inline(__always)
+    @usableFromInline
     internal func preserveSourceBufferBeforeDetachment(from parent: Node) {
-        guard let oldSourceBuffer = parent.physicalOwnerDocument()?.sourceBuffer else {
+        guard let oldSourceBuffer = parent.documentBeforeDetachment()?.sourceBuffer else {
             return
         }
         preserveSourceBuffer(oldSourceBuffer)
@@ -941,7 +944,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     @usableFromInline
     internal func preserveSourceBufferAcrossDocumentAdoption(to newParent: Node) {
-        guard let oldDoc = physicalOwnerDocument(),
+        guard let oldDoc = documentBeforeDetachment(),
               let oldSourceBuffer = oldDoc.sourceBuffer else {
             return
         }
@@ -961,9 +964,28 @@ open class Node: Equatable, Hashable {
         self.parentNode = parentNode
     }
     
+    // setParentNode and copy(parent:) can establish a weak backlink without
+    // inserting the node. The public sibling index can also be stale.
+    @usableFromInline
+    internal func indexOfChild(_ child: Node) -> Int? {
+        let index = child.siblingIndex
+        if childNodes.indices.contains(index), childNodes[index] === child {
+            return index
+        }
+        return childNodes.firstIndex { $0 === child }
+    }
+
+    private func siblingPosition() throws -> Int {
+        guard let index = parentNode?.indexOfChild(self) else {
+            throw Exception.Error(type: .IllegalArgumentException, Message: "Node must be a child of its parent")
+        }
+        return index
+    }
+
     @inlinable
     public func replaceChild(_ out: Node, _ input: Node) throws {
-        try Validate.isTrue(val: out.parentNode === self)
+        // Validate the target before detaching the replacement from its tree.
+        try Validate.isTrue(val: out.parentNode === self && indexOfChild(out) != nil)
         try Validate.notNull(obj: input)
         guard out !== input else { return }
         try validateChildInsertion(input)
@@ -973,7 +995,10 @@ open class Node: Equatable, Hashable {
         }
         out.preserveSourceBufferBeforeDetachment(from: self)
         
-        let index: Int = out.siblingIndex
+        // Removing an earlier sibling may have shifted the target.
+        guard let index = indexOfChild(out) else {
+            throw Exception.Error(type: .IllegalArgumentException, Message: "Replacement target is no longer a child")
+        }
         childNodes[index] = input
         input.setOwnedParentNode(self)
         input.setSiblingIndex(index)
@@ -998,13 +1023,16 @@ open class Node: Equatable, Hashable {
         if preserveSourceBufferOnDetachment {
             out.preserveSourceBufferBeforeDetachment(from: self)
         }
-        let index: Int = out.siblingIndex
+        guard let index = indexOfChild(out) else {
+            out.parentNode = nil
+            return
+        }
         childNodes.remove(at: index)
         reindexChildren(index)
         out.parentNode = nil
         markSourceDirty()
-        if out is Element, let element = self as? Element {
-            element.markQueryIndexesDirty()
+        if let removed = out as? Element, let element = self as? Element {
+            element.markQueryIndexesDirty(mayChangeBase: removed.mayContainHTMLBase)
         }
         bumpTextMutationVersion()
     }
@@ -1097,7 +1125,7 @@ open class Node: Equatable, Hashable {
         for oldParent in parentsOrder {
             guard let group = groupedByParent[ObjectIdentifier(oldParent)] else { continue }
             let oldParentBulk = oldParent.isInBulkBuild()
-            let oldDoc = oldParent.physicalOwnerDocument()
+            let oldDoc = oldParent.documentBeforeDetachment()
             let preserveBuffer: SourceBuffer? = (oldDoc != nil && oldDoc !== targetDoc) ? oldDoc?.sourceBuffer : nil
             var removedIds = Set<ObjectIdentifier>()
             removedIds.reserveCapacity(group.count)
@@ -1259,7 +1287,7 @@ open class Node: Equatable, Hashable {
         for input in children.reversed() {
             // The insertion gap belongs to the original list. Removing an earlier
             // sibling shifts that gap left before inserting at it.
-            if input.parentNode === self && input.siblingIndex < insertionIndex {
+            if input.parentNode === self, let oldIndex = indexOfChild(input), oldIndex < insertionIndex {
                 insertionIndex -= 1
             }
             try reparentChildOwned(input)
@@ -1366,7 +1394,7 @@ open class Node: Equatable, Hashable {
             for node in nodes { try node.remove() }
             return
         }
-        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let oldSourceBuffer = documentBeforeDetachment()?.sourceBuffer
         var removedCount = 0
         for node in nodes where node.parentNode === self {
             if let oldSourceBuffer {
@@ -1456,7 +1484,7 @@ open class Node: Equatable, Hashable {
             versionBumps += promotedCount == 0 ? 1 : (promotedCount + 2)
         }
 
-        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let oldSourceBuffer = documentBeforeDetachment()?.sourceBuffer
         let selfBulk = isInBulkBuild()
         var rebuilt: [Node] = []
         rebuilt.reserveCapacity((childNodes.count - firstIndex) - targetIds.count + totalPromoted)
@@ -1529,7 +1557,7 @@ open class Node: Equatable, Hashable {
         for node in nodes where node.parentNode === self {
             let idx = node.siblingIndex
             if idx < firstIndex { firstIndex = idx }
-            let parsed = try Parser.parseMutationFragment(html.utf8Array, context, node.getBaseUriUTF8())
+            let parsed = try Parser.parseMutationFragment(html.utf8Array, context, getBaseUriUTF8())
             guard !parsed.isEmpty else { continue }
             versionBumps += 1
             totalInserted += parsed.count
@@ -1592,11 +1620,8 @@ open class Node: Equatable, Hashable {
      - returns: node siblings. If the node has no parent, returns an empty list.
      */
     open func siblingNodes() -> Array<Node> {
-        if (parentNode == nil) {
-            return Array<Node>()
-        }
-        
-        let nodes: Array<Node> = parentNode!.childNodes
+        guard let parent = parentNode, parent.indexOfChild(self) != nil else { return [] }
+        let nodes = parent.childNodes
         var siblings: Array<Node> = Array<Node>()
         siblings.reserveCapacity(nodes.count - 1)
         for node in nodes where node !== self {
@@ -1609,7 +1634,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     internal func hasSiblingNodes() -> Bool {
         guard let parent = parentNode else { return false }
-        return parent.childNodes.count > 1
+        return parent.childNodes.count > 1 && parent.indexOfChild(self) != nil
     }
     
     /**
@@ -1618,23 +1643,15 @@ open class Node: Equatable, Hashable {
      */
     @inline(__always)
     open func nextSibling() -> Node? {
-        guard let parent = parentNode else {
-            return nil
-        }
-        let nextIndex = siblingIndex + 1
-        let siblings = parent.childNodes
-        guard nextIndex < siblings.count else {
-            return nil
-        }
-        return siblings[nextIndex]
+        guard let parent = parentNode, let index = parent.indexOfChild(self),
+              index + 1 < parent.childNodes.count else { return nil }
+        return parent.childNodes[index + 1]
     }
     
     @inline(__always)
     open func hasNextSibling() -> Bool {
-        guard let parent = parentNode else {
-            return false
-        }
-        return parent.childNodes.count > siblingIndex + 1
+        guard let parent = parentNode, let index = parent.indexOfChild(self) else { return false }
+        return index + 1 < parent.childNodes.count
     }
     
     /**
@@ -1643,15 +1660,8 @@ open class Node: Equatable, Hashable {
      */
     @inline(__always)
     open func previousSibling() -> Node? {
-        if (parentNode == nil) {
-            return nil // root
-        }
-        
-        if siblingIndex > 0 {
-            return parentNode?.childNodes[siblingIndex - 1]
-        } else {
-            return nil
-        }
+        guard let parent = parentNode, let index = parent.indexOfChild(self), index > 0 else { return nil }
+        return parent.childNodes[index - 1]
     }
     
     @inline(__always)
@@ -2037,7 +2047,10 @@ open class Node: Equatable, Hashable {
         } else {
             clone.attributes = nil
         }
+        // Only the top-level copy needs to flush pending changes.
+        if copyChildren { physicalOwnerDocument()?.refreshHTMLBaseIfNeeded() }
         clone.baseUri = baseUri
+        clone.hasExplicitBaseUri = hasExplicitBaseUri
         if copyChildren {
             clone.childNodes = childNodes
         } else {

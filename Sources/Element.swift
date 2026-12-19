@@ -170,8 +170,6 @@ final class SelectorResultCache {
         probationary = Storage(capacity: probationaryCap)
         protected = Storage(capacity: protectedCap)
         doorkeeperCapacity = max(1, capacity)
-        doorkeeper.reserveCapacity(doorkeeperCapacity)
-        doorkeeperOrder.reserveCapacity(doorkeeperCapacity)
     }
 
     @inline(__always)
@@ -229,26 +227,26 @@ final class SelectorResultCache {
 @usableFromInline
 final class SelectorQueryStats {
     let windowSize: Int
-    private var queries: [String]
-    private var hits: [UInt8]
+    // Most roots see only a few queries. Grow the history on demand,
+    // then overwrite the oldest entry once the window is full.
+    private var history: [(query: String, hit: Bool)] = []
     private var index: Int = 0
-    private var filled: Bool = false
     private var uniqueCounts: [String: Int] = [:]
     private var hitCount: Int = 0
 
     init(windowSize: Int) {
         self.windowSize = max(1, windowSize)
-        self.queries = Array(repeating: "", count: self.windowSize)
-        self.hits = Array(repeating: 0, count: self.windowSize)
-        self.uniqueCounts.reserveCapacity(self.windowSize)
     }
 
     @inline(__always)
     func record(_ query: String, hit: Bool) {
-        if filled {
-            let oldQuery = queries[index]
-            let oldHit = hits[index]
-            if oldHit != 0 {
+        if history.count < windowSize {
+            history.append((query, hit))
+        } else {
+            let (oldQuery, oldHit) = history[index]
+            history[index] = (query, hit)
+            index = index + 1 == windowSize ? 0 : index + 1
+            if oldHit {
                 hitCount &-= 1
             }
             if let count = uniqueCounts[oldQuery] {
@@ -259,23 +257,15 @@ final class SelectorQueryStats {
                 }
             }
         }
-        queries[index] = query
-        let hitByte: UInt8 = hit ? 1 : 0
-        hits[index] = hitByte
-        if hitByte != 0 {
+        if hit {
             hitCount &+= 1
         }
         uniqueCounts[query, default: 0] &+= 1
-        index &+= 1
-        if index >= windowSize {
-            index = 0
-            filled = true
-        }
     }
 
     @inline(__always)
     func totalCount() -> Int {
-        return filled ? windowSize : index
+        return history.count
     }
 
     @inline(__always)
@@ -293,7 +283,7 @@ final class SelectorQueryStats {
         uniqueCounts.removeAll(keepingCapacity: true)
         hitCount = 0
         index = 0
-        filled = false
+        history.removeAll(keepingCapacity: true)
     }
 }
 
@@ -308,7 +298,32 @@ open class Element: Node {
         case mathml = "http://www.w3.org/1998/Math/MathML"
     }
     @usableFromInline internal var elementNamespace: Namespace = .html
+    // XHTML has the HTML namespace even when parsed as XML. Retain that
+    // distinction for detached elements and copies without an owner document.
+    internal var usesXMLAttributeNames = false
     public func namespace() -> Namespace { elementNamespace }
+
+    internal var consumesInitialLineFeed: Bool {
+        elementNamespace == .html && (_tag.tagId == .pre || _tag.tagId == .listing || _tag.tagId == .textarea)
+    }
+
+    internal var isHTMLBase: Bool {
+        elementNamespace == .html && _tag.getNameNormalUTF8() == UTF8Arrays.base
+    }
+
+    internal var mayContainHTMLBase: Bool {
+        isHTMLBase || childNodes.contains { $0 is Element }
+    }
+
+    internal var isInsideHTMLTemplate: Bool {
+        var ancestor = parentNode
+        while let node = ancestor {
+            if let element = node as? Element, element.elementNamespace == .html,
+               element._tag.getNameNormal() == "template" { return true }
+            ancestor = node.parentNode
+        }
+        return false
+    }
     
     @usableFromInline
     internal static let classString = "class".utf8Array
@@ -621,6 +636,15 @@ open class Element: Node {
         }
         return try String(decoding: attr(attributeKey.utf8Array), as: UTF8.self)
     }
+
+    /// HTML reads are ASCII case-insensitive. Write through the same key
+    /// without changing how new attributes or XML names are spelled.
+    private func attributeKeyForWrite(_ key: [UInt8]) -> [UInt8] {
+        guard elementNamespace == .html, !usesXMLAttributeNames, let attributes,
+              attributes.hasUppercaseKeys || Attributes.containsAsciiUppercase(key),
+              ownerDocument()?.parsedAsXml != true else { return key }
+        return attributes.existingKeyIgnoringCase(key) ?? key
+    }
     
     /**
      Set an attribute value on this element. If this element already has an attribute with the
@@ -631,8 +655,7 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open override func attr(_ attributeKey: [UInt8], _ attributeValue: [UInt8]) throws -> Element {
-        _ = ensureAttributes()
-        try super.attr(attributeKey, attributeValue)
+        try super.attr(attributeKeyForWrite(attributeKey), attributeValue)
         return self
     }
     
@@ -645,18 +668,14 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open override func attr(_ attributeKey: String, _ attributeValue: String) throws -> Element {
-        _ = ensureAttributes()
-        if let lookup = UTF8Arrays.attributeLookup[attributeKey] {
-            try super.attr(lookup, attributeValue.utf8Array)
-            return self
-        }
-        try super.attr(attributeKey.utf8Array, attributeValue.utf8Array)
+        let key = UTF8Arrays.attributeLookup[attributeKey] ?? attributeKey.utf8Array
+        try super.attr(attributeKeyForWrite(key), attributeValue.utf8Array)
         return self
     }
     
     /**
-     Set a boolean attribute value on this element. Setting to `e` sets the attribute value to "" and
-     marks the attribute as boolean so no value is written out. Setting to `e` removes the attribute
+     Set a boolean attribute value on this element. Setting to `true` sets the attribute value to "" and
+     marks the attribute as boolean so no value is written out. Setting to `false` removes the attribute
      with the same key if it exists.
      
      - parameter attributeKey: the attribute key
@@ -667,15 +686,14 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open func attr(_ attributeKey: [UInt8], _ attributeValue: Bool) throws -> Element {
-        _ = ensureAttributes()
-        try attributes?.put(attributeKey, attributeValue)
+        try ensureAttributes().put(attributeKeyForWrite(attributeKey), attributeValue)
         markSourceDirty()
         return self
     }
     
     /**
-     Set a boolean attribute value on this element. Setting to `e` sets the attribute value to "" and
-     marks the attribute as boolean so no value is written out. Setting to `e` removes the attribute
+     Set a boolean attribute value on this element. Setting to `true` sets the attribute value to "" and
+     marks the attribute as boolean so no value is written out. Setting to `false` removes the attribute
      with the same key if it exists.
      
      - parameter attributeKey: the attribute key
@@ -686,15 +704,8 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     open func attr(_ attributeKey: String, _ attributeValue: Bool) throws -> Element {
-        _ = ensureAttributes()
-        if let lookup = UTF8Arrays.attributeLookup[attributeKey] {
-            try attributes?.put(lookup, attributeValue)
-            markSourceDirty()
-            return self
-        }
-        try attributes?.put(attributeKey.utf8Array, attributeValue)
-        markSourceDirty()
-        return self
+        let key = UTF8Arrays.attributeLookup[attributeKey] ?? attributeKey.utf8Array
+        return try attr(key, attributeValue)
     }
     
     /**
@@ -962,6 +973,7 @@ open class Element: Node {
     @inline(__always)
     internal func appendElement(_ tagName: [UInt8]) throws -> Element {
         let child: Element = Element(try Tag.valueOf(tagName), getBaseUriUTF8())
+        child.usesXMLAttributeNames = usesXMLAttributeNames || physicalOwnerDocument()?.parsedAsXml == true
         try appendChild(child)
         return child
     }
@@ -983,6 +995,7 @@ open class Element: Node {
     @inline(__always)
     internal func prependElement(_ tagName: [UInt8]) throws -> Element {
         let child: Element = Element(try Tag.valueOf(tagName), getBaseUriUTF8())
+        child.usesXMLAttributeNames = usesXMLAttributeNames || physicalOwnerDocument()?.parsedAsXml == true
         try prependChild(child)
         return child
     }
@@ -1099,7 +1112,7 @@ open class Element: Node {
     @inline(__always)
     public func empty() -> Element {
         guard !childNodes.isEmpty else { return self }
-        let oldSourceBuffer = physicalOwnerDocument()?.sourceBuffer
+        let oldSourceBuffer = documentBeforeDetachment()?.sourceBuffer
         markQueryIndexesDirty()
         // Retained children remain valid independent subtrees, not phantom
         // members of this element with obsolete sibling positions.
@@ -1304,7 +1317,7 @@ open class Element: Node {
      - returns: sibling elements
      */
     public func siblingElements() -> Elements {
-        if (parentNode == nil) {return Elements()}
+        guard parentNode?.indexOfChild(self) != nil else { return Elements() }
         
         let elements: Array<Element>? = parent()?.children().array()
         let siblings: Elements = Elements()
@@ -1385,6 +1398,8 @@ open class Element: Node {
         if let parent {
             let parentType = type(of: parent)
             if parentType == Element.self || parentType == Document.self || parentType == FormElement.self {
+                // An override can project a different parent without a stored link.
+                if parent === parentNode && parent.indexOfChild(self) == nil { return nil }
                 var endpoint: Element?
                 for node in parent.childNodes {
                     if let element = node as? Element {
@@ -1439,6 +1454,8 @@ open class Element: Node {
         if let parent {
             let parentType = type(of: parent)
             if parentType == Element.self || parentType == Document.self || parentType == FormElement.self {
+                // An override can project a different parent without a stored link.
+                if parent === parentNode && parent.indexOfChild(self) == nil { return nil }
                 var endpoint: Element?
                 for node in parent.childNodes.reversed() {
                     if let element = node as? Element {
@@ -2662,7 +2679,7 @@ open class Element: Node {
     @discardableResult
     public func classNames(_ classNames: OrderedSet<String>) throws -> Element {
         _ = ensureAttributes()
-        try attributes?.put(Element.classString, StringUtil.join(classNames, sep: " ").utf8Array)
+        try attributes?.put(attributeKeyForWrite(Element.classString), StringUtil.join(classNames, sep: " ").utf8Array)
         return self
     }
 
@@ -2682,7 +2699,7 @@ open class Element: Node {
             }
             joined.append(contentsOf: className)
         }
-        try attributes?.put(Element.classString, joined)
+        try attributes?.put(attributeKeyForWrite(Element.classString), joined)
     }
     
     /**
@@ -2897,6 +2914,18 @@ open class Element: Node {
             }
         } else {
             accum.append(UTF8Arrays.tagEnd)
+            // HTML parsing consumes one initial line feed after these start tags.
+            // Empty text nodes emit nothing, but a comment or element ends that rule.
+            if consumesInitialLineFeed, out.syntax() == .html {
+                for child in childNodes {
+                    guard let text = child as? TextNode else { break }
+                    guard let first = text.wholeTextSlice().first else { continue }
+                    if first == TokeniserStateVars.newLineByte || first == TokeniserStateVars.carriageReturnByte {
+                        accum.append(UTF8Arrays.newline)
+                    }
+                    break
+                }
+            }
         }
     }
     
@@ -2998,6 +3027,7 @@ open class Element: Node {
     public override func copy(with zone: NSZone? = nil) -> Any {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
+        clone.usesXMLAttributeNames = usesXMLAttributeNames
         return copy(clone: clone)
     }
     
@@ -3005,6 +3035,7 @@ open class Element: Node {
     public override func copy(parent: Node?) -> Node {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
+        clone.usesXMLAttributeNames = usesXMLAttributeNames
         return copy(clone: clone, parent: parent)
     }
 
@@ -3012,6 +3043,7 @@ open class Element: Node {
     override func copyForDeepClone(parent: Node?) -> Node {
         let clone = Element(_tag, baseUri!, skipChildReserve: true)
         clone.elementNamespace = elementNamespace
+        clone.usesXMLAttributeNames = usesXMLAttributeNames
         return copy(
             clone: clone,
             parent: parent,
@@ -3025,6 +3057,7 @@ open class Element: Node {
     @inline(__always)
     public override func copy(clone: Node, parent: Node?) -> Node {
         (clone as? Element)?.elementNamespace = elementNamespace
+        (clone as? Element)?.usesXMLAttributeNames = usesXMLAttributeNames
         return super.copy(clone: clone, parent: parent)
     }
     
@@ -3063,7 +3096,7 @@ internal extension Element {
     
     @usableFromInline
     @inline(__always)
-    func markQueryIndexesDirty() {
+    func markQueryIndexesDirty(mayChangeBase: Bool = true) {
         guard !isInBulkBuild() else { return }
         var current: Node? = self
         while let node = current {
@@ -3077,6 +3110,7 @@ internal extension Element {
                 el.invalidateSelectorResultCache()
                 if let document = el as? Document {
                     document.invalidateShellElementCache()
+                    if mayChangeBase { document.needsHTMLBaseRefresh = true }
                 }
             }
             current = node.parentNode
@@ -3095,6 +3129,7 @@ internal extension Element {
                 el.invalidateSelectorResultCache()
                 if let document = el as? Document {
                     document.invalidateShellElementCache()
+                    document.needsHTMLBaseRefresh = true
                 }
             }
             current = node.parentNode
@@ -3114,6 +3149,9 @@ internal extension Element {
                 element.isAttributeQueryIndexDirty = true
                 element.isAttributeValueQueryIndexDirty = true
                 element.invalidateSelectorResultCache()
+                if let document = element as? Document, isHTMLBase {
+                    document.needsHTMLBaseRefresh = true
+                }
             }
             current = node.parentNode
         }
@@ -3187,7 +3225,7 @@ internal extension Element {
     @usableFromInline
     @inline(__always)
     func cachedSelectorResult(_ query: String) -> Elements? {
-        guard let cache = selectorResultCache else { return nil }
+        guard selectorResultCache != nil else { return nil }
         // Versions belong to a particular tree. A released or reparented root
         // cannot validate this snapshot, even if the new tree has the same version.
         guard let root = selectorResultCacheRoot, root.parentNode == nil else {
@@ -3200,6 +3238,9 @@ internal extension Element {
             selectorResultTextVersion = currentTextVersion
             return nil
         }
+        // A base edit in the head also affects absolute-URL queries on the body.
+        (root as? Document)?.refreshHTMLBaseIfNeeded()
+        guard let cache = selectorResultCache else { return nil }
         if let result = cache.get(query) {
             recordSelectorQuery(query, hit: true)
             // Results are mutable collections. Share their array storage, not the

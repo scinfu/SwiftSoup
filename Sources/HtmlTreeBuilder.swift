@@ -24,7 +24,7 @@ class HtmlTreeBuilder: TreeBuilder {
         static let button = ParsingStrings(["button"])
         static let tableScope = ParsingStrings(["html", "table", "template"])
         static let selectScope = ParsingStrings(["optgroup", "option"])
-        static let endTags = ParsingStrings(["dd", "dt", "li", "option", "optgroup", "p", "rp", "rt"])
+        static let endTags = ParsingStrings(["dd", "dt", "li", "option", "optgroup", "p", "rb", "rp", "rt", "rtc"])
         static let titleTextarea = ParsingStrings(["title", "textarea"])
         static let frames = ParsingStrings(["iframe", "noembed", "noframes", "style", "xmp"])
         static let liBreakers = ParsingStrings(["address", "div", "p"])
@@ -50,7 +50,8 @@ class HtmlTreeBuilder: TreeBuilder {
     private var _state: HtmlTreeBuilderState = HtmlTreeBuilderState.Initial // the current state
     private var _originalState: HtmlTreeBuilderState = HtmlTreeBuilderState.Initial // original / marked state
     
-    private var baseUriSetFromDoc: Bool = false
+    // Saved on the first active <base href>, even if its URL is unusable.
+    private var fallbackBaseUri: [UInt8]?
     private var headElement: Element? // the current head element
     private var formElement: FormElement? // the current form element
     private var fragmentContextForm: FormElement? // external form whose associations commit only after fragment parsing succeeds
@@ -63,6 +64,7 @@ class HtmlTreeBuilder: TreeBuilder {
     private var _framesetOk: Bool = true // if ok to go into frameset
     private var fosterInserts: Bool = false // if next inserts should be fostered
     private var fragmentParsing: Bool = false // if parsing a fragment of html
+    private var hasCompletedOpenElement: Bool = false // if an element still on the stack already completed its source range
     var ignoreNextLineFeed: Bool = false
     // Only true inside the private fragment parse loop, not manual token processing.
     private var constructingFragment: Bool = false
@@ -101,7 +103,7 @@ class HtmlTreeBuilder: TreeBuilder {
         templateModes.removeAll(keepingCapacity: true)
         _state = .Initial
         _originalState = .Initial
-        baseUriSetFromDoc = false
+        fallbackBaseUri = nil
         headElement = nil
         formElement = nil
         contextElement = nil
@@ -113,6 +115,7 @@ class HtmlTreeBuilder: TreeBuilder {
         _framesetOk = true
         fosterInserts = false
         fragmentParsing = false
+        hasCompletedOpenElement = false
         ignoreNextLineFeed = false
         constructingFragment = false
         currentToken = nil
@@ -146,10 +149,12 @@ class HtmlTreeBuilder: TreeBuilder {
         stackTrackingDirty = true
     }
 
-    func parseFragment(_ inputFragment: [UInt8], _ context: Element?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) throws -> Array<Node> {
+    func parseFragment(_ inputFragment: [UInt8], _ context: Element?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings, forMutation: Bool = false) throws -> Array<Node> {
         // context may be null
         _state = HtmlTreeBuilderState.Initial
         initialiseParse(inputFragment, baseUri, errors, settings)
+        // For DOM edits the destination decides which base wins after insertion.
+        doc.hasExplicitBaseUri = forMutation
         defer {
             constructingFragment = false
             stackTrackingDirty = true
@@ -217,7 +222,7 @@ class HtmlTreeBuilder: TreeBuilder {
         try runParser()
         if let fragmentContextForm {
             for element in pendingFragmentFormAssociations {
-                fragmentContextForm.addElement(element)
+                fragmentContextForm.addParsedControl(element)
             }
         }
         if (context != nil && root != nil) {
@@ -231,7 +236,8 @@ class HtmlTreeBuilder: TreeBuilder {
     @discardableResult
     public override func process(_ token: Token)throws->Bool {
         if shouldProcessForeign(token) {
-            return try HtmlTreeBuilderState.ForeignContent.process(token, self)
+            // Keep currentToken in sync for source ranges and error reporting.
+            return try process(token, .ForeignContent)
         }
         if ignoreNextLineFeed {
             ignoreNextLineFeed = false
@@ -351,17 +357,17 @@ class HtmlTreeBuilder: TreeBuilder {
         return baseUri
     }
     
-    func maybeSetBaseUri(_ base: Element) throws {
-        if (baseUriSetFromDoc) { // only listen to the first <base href> in parse
+    func maybeSetBaseUri(_ base: Element) {
+        guard !doc.hasExplicitBaseUri, !hasTemplateMode() else { return }
+        // Every base element resolves its own href against the original URL.
+        // Only the first one with an href can change other nodes' base URI.
+        if let fallbackBaseUri {
+            base.baseUri = fallbackBaseUri
             return
         }
-        
-        let href: [UInt8] = try base.absUrl(UTF8Arrays.href)
-        if (!href.isEmpty) { // ignore <base target> etc
-            baseUri = href
-            baseUriSetFromDoc = true
-            try doc.setBaseUri(href) // set on the doc so doc.createElement(Tag) will get updated base, and to update all descendants
-        }
+        fallbackBaseUri = baseUri
+        baseUri = doc.resolvedHTMLBase(base)
+        doc.applyHTMLBase(baseUri)
     }
     
     func isFragmentParsing() -> Bool {
@@ -579,6 +585,9 @@ class HtmlTreeBuilder: TreeBuilder {
         } else {
             useSlice = nil
         }
+        if tracksSourceRanges, hasCompletedOpenElement, let current {
+            clearCompletedSourceRanges(from: current)
+        }
         let lastChild: Node?
         if let current, !fosterInserts, isBulkBuilding {
             lastChild = current.childNodes.last
@@ -682,6 +691,9 @@ class HtmlTreeBuilder: TreeBuilder {
         } else if (isFosterInserts()) {
             try insertInFosterParent(node)
         } else if let current = currentElement() {
+            if tracksSourceRanges, hasCompletedOpenElement {
+                clearCompletedSourceRanges(from: current)
+            }
             if isBulkBuilding, node._parentNode == nil && node._detachedParentNode == nil {
                 node.setParentNodeBulk(current)
                 current.childNodes.append(node)
@@ -694,11 +706,11 @@ class HtmlTreeBuilder: TreeBuilder {
         }
         
         // connect form controls to their form element
-        if let n = (node as? Element), n.tag().isFormListed(), !hasTemplateMode() {
+        if let n = (node as? Element), n.tag().isFormListed(), n.namespace() == .html, !hasTemplateMode() {
             if constructingFragment, let formElement, formElement === fragmentContextForm {
                 pendingFragmentFormAssociations.append(n)
             } else {
-                formElement?.addElement(n)
+                formElement?.addParsedControl(n)
             }
         }
     }
@@ -744,7 +756,7 @@ class HtmlTreeBuilder: TreeBuilder {
            let endTag = currentToken as? Token.EndTag,
            let endRange = endTag.sourceRange,
            let endName = endTag.normalName(),
-           endName == element.nodeNameUTF8() {
+           endName == (element.namespace() == .html ? element.nodeNameUTF8() : element.tagNameNormalUTF8()) {
             element.setSourceRangeEnd(endRange.end)
         }
         return element
@@ -1135,6 +1147,9 @@ class HtmlTreeBuilder: TreeBuilder {
             return
         }
         element.setSourceRangeEnd(endRange.end)
+        if element.sourceRangeIsComplete {
+            hasCompletedOpenElement = true
+        }
     }
 
     
@@ -1163,6 +1178,7 @@ class HtmlTreeBuilder: TreeBuilder {
                endName == elName {
                 stack[index].setSourceRangeEnd(endRange.end)
             } else if index < stack.count - 1 || (currentToken as? Token.EndTag)?.sourceRange == nil {
+                clearSourceRangesIfFormattingLeaked(above: index)
                 markStructuralChange(stack[index])
             }
             truncateStack(to: index)
@@ -1181,6 +1197,7 @@ class HtmlTreeBuilder: TreeBuilder {
                endName == stack[index].nodeNameUTF8() {
                 stack[index].setSourceRangeEnd(endRange.end)
             } else if index < stack.count - 1 || (currentToken as? Token.EndTag)?.sourceRange == nil {
+                clearSourceRangesIfFormattingLeaked(above: index)
                 markStructuralChange(stack[index])
             }
             truncateStack(to: index)
@@ -1193,12 +1210,14 @@ class HtmlTreeBuilder: TreeBuilder {
     
     func popStackToClose(_ elNames: [[UInt8]]) {
         if let index = lastIndexOfStackName(in: elNames) {
+            clearSourceRangesIfFormattingLeaked(above: index)
             truncateStack(to: index)
         }
     }
     
     func popStackToClose(_ elNames: Set<[UInt8]>) {
         if let index = lastIndexOfStackName(in: elNames) {
+            clearSourceRangesIfFormattingLeaked(above: index)
             truncateStack(to: index)
         }
     }
@@ -1209,6 +1228,7 @@ class HtmlTreeBuilder: TreeBuilder {
             if (next.nodeNameUTF8() == elName) {
                 break
             } else {
+                clearSourceRangesIfFormattingLeaked(from: pos)
                 truncateStack(to: pos)
             }
         }
@@ -1245,11 +1265,14 @@ class HtmlTreeBuilder: TreeBuilder {
         }()
         
         guard let index else {
+            clearSourceRangesIfFormattingLeaked(from: 0)
             truncateStack(to: 0)
             return
         }
         
-        truncateStack(to: stack.index(after: index))
+        let nextIndex = stack.index(after: index)
+        clearSourceRangesIfFormattingLeaked(from: nextIndex)
+        truncateStack(to: nextIndex)
     }
     
     private func clearStackToContext(_ nodeNames: [UInt8]...) {
@@ -1270,11 +1293,14 @@ class HtmlTreeBuilder: TreeBuilder {
         }()
         
         guard let index else {
+            clearSourceRangesIfFormattingLeaked(from: 0)
             truncateStack(to: 0)
             return
         }
         
-        truncateStack(to: stack.index(after: index))
+        let nextIndex = stack.index(after: index)
+        clearSourceRangesIfFormattingLeaked(from: nextIndex)
+        truncateStack(to: nextIndex)
     }
     
     func aboveOnStack(_ el: Element) -> Element? {
@@ -1372,7 +1398,17 @@ class HtmlTreeBuilder: TreeBuilder {
         let tagId = node._tag.tagId
         switch tagId {
         case .select:
-            transition(HtmlTreeBuilderState.InSelect)
+            // A nested template can reset the mode while the select is still open.
+            if !last, let index = lastIndexOfStackElement(node) {
+                for ancestor in stack[..<index].reversed() where ancestor.namespace() == .html {
+                    if ancestor.tagNameNormal() == "template" { break }
+                    if ancestor._tag.tagId == .table {
+                        transition(.InSelectInTable)
+                        return true
+                    }
+                }
+            }
+            transition(.InSelect)
             return true
         case .td:
             transition(HtmlTreeBuilderState.InCell)
@@ -1713,7 +1749,8 @@ class HtmlTreeBuilder: TreeBuilder {
      11.2.5.2 Closing elements that have implied end tags
      
      When the steps below require the UA to generate implied end tags, then, while the current node is a dd element, a
-     dt element, an li element, an option element, an optgroup element, a p element, an rp element, or an rt element,
+     dt element, an li element, an option element, an optgroup element, a p element, an rb element, an rp element,
+     an rt element, or an rtc element,
      the UA must pop the current node off the stack of open elements.
      
      - parameter excludeTag: If a step requires the UA to generate implied end tags but lists an element to exclude from the
@@ -1727,7 +1764,7 @@ class HtmlTreeBuilder: TreeBuilder {
         let topTagId = top._tag.tagId
         if let excludeTagId, topTagId != .none {
             if topTagId == excludeTagId { return }
-        } else if top.nodeNameUTF8() == excludeTag {
+        } else if top.tagNameNormalUTF8() == excludeTag {
             return
         }
         markStructuralChange(top)
@@ -1736,13 +1773,13 @@ class HtmlTreeBuilder: TreeBuilder {
             if let excludeTagId, tagId != .none {
                 guard tagId != excludeTagId else { return }
             } else {
-                let nodeName = current.nodeNameUTF8()
+                let nodeName = current.tagNameNormalUTF8()
                 guard nodeName != excludeTag else { return }
             }
             if tagId != .none {
                 guard TagSets.endTags.containsTagId(tagId) else { return }
             } else {
-                guard TagSets.endTags.contains(current.nodeNameUTF8()) else { return }
+                guard TagSets.endTags.contains(current.tagNameNormalUTF8()) else { return }
             }
             pop()
         }
@@ -1931,17 +1968,83 @@ class HtmlTreeBuilder: TreeBuilder {
     /// The parser is moving nodes that were read inside those elements, so their
     /// source no longer matches their children and must not be reused.
     func clearSourceRanges(from index: Int) {
-        guard tracksSourceRanges, index < stack.count else { return }
+        guard tracksSourceRanges, index >= 0, index < stack.count else { return }
         for element in stack[index...] {
             element.sourceRange = nil
+            element.sourceRangeIsComplete = false
+        }
+        if hasCompletedOpenElement {
+            hasCompletedOpenElement = stack.contains(where: \.sourceRangeIsComplete)
+        }
+    }
+
+    func clearSourceRanges(fromElement element: Element) {
+        guard tracksSourceRanges else { return }
+        if let index = lastIndexOfStackElement(element) {
+            clearSourceRanges(from: index)
+        }
+        clearCompletedSourceRanges(from: element)
+    }
+
+    /// Drops completed source ranges along `node` and its ancestors when the parser
+    /// mutates an element after its closing tag already finalized its range (for
+    /// example, late `<head>` entries in `AfterHead`, late `<body>` content in
+    /// `AfterBody`/`AfterAfterBody`, or duplicate `<html>`/`<body>` attributes).
+    func clearCompletedSourceRanges(from node: Node) {
+        guard tracksSourceRanges else { return }
+        var current: Node? = node
+        var clearedAny = false
+        while let element = current {
+            if element.sourceRangeIsComplete {
+                element.sourceRange = nil
+                element.sourceRangeIsComplete = false
+                clearedAny = true
+            }
+            current = element.parentNode
+        }
+        if clearedAny, hasCompletedOpenElement {
+            hasCompletedOpenElement = stack.contains(where: \.sourceRangeIsComplete)
+        }
+    }
+
+    /// If implicitly popped elements above `index` remain in `formattingElements`,
+    /// their unclosed start tags would leak out of any enclosing element whose raw
+    /// source was reused alongside the later reconstructed formatting elements.
+    @inline(__always)
+    private func clearSourceRangesIfFormattingLeaked(above index: Int) {
+        clearSourceRangesIfFormattingLeaked(from: index + 1)
+    }
+
+    private func clearSourceRangesIfFormattingLeaked(from poppedStart: Int) {
+        guard tracksSourceRanges, poppedStart < stack.count, !formattingElements.isEmpty else {
+            return
+        }
+        for i in poppedStart..<stack.count {
+            if isInActiveFormattingElements(stack[i]) {
+                clearSourceRanges(from: 0)
+                markStructuralChange(stack[0])
+                return
+            }
         }
     }
 
     func insertInFosterParent(_ input: Node) throws {
+        if tracksSourceRanges {
+            input.sourceRange = nil
+            input.sourceRangeIsComplete = false
+        }
         // Fostered nodes belong to a newer template rather than the live table.
         if let templateIndex = stack.lastIndex(where: { $0.namespace() == .html && $0.tagNameNormal() == "template" }),
            templateIndex > (stack.lastIndex(where: { $0.namespace() == .html && $0.tagNameNormal() == "table" }) ?? -1) {
             clearSourceRanges(from: templateIndex + 1)
+            clearCompletedSourceRanges(from: stack[templateIndex])
+            if tracksSourceRanges {
+                if templateIndex + 1 < stack.count {
+                    markStructuralChange(stack[templateIndex + 1])
+                } else {
+                    markStructuralChange(stack[templateIndex])
+                }
+            }
             try stack[templateIndex].appendChild(input)
             return
         }
@@ -1950,7 +2053,11 @@ class HtmlTreeBuilder: TreeBuilder {
         let lastTable: Element? = lastTableIndex.map { stack[$0] }
         // The input was read inside the table (or the open rows above it), but it
         // is placed before the table. Their source would print it a second time.
-        clearSourceRanges(from: lastTableIndex ?? 1)
+        let clearFrom = lastTableIndex ?? 1
+        clearSourceRanges(from: clearFrom)
+        if tracksSourceRanges, clearFrom < stack.count {
+            markStructuralChange(stack[clearFrom])
+        }
         var isLastTableParent: Bool = false
         if let lastTable = lastTable {
             if (lastTable.parent() != nil) {
@@ -1961,6 +2068,9 @@ class HtmlTreeBuilder: TreeBuilder {
             }
         } else { // no table == frag
             fosterParent = stack[0]
+        }
+        if let fosterParent {
+            clearCompletedSourceRanges(from: fosterParent)
         }
         
         if (isLastTableParent) {
