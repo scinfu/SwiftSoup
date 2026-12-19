@@ -83,6 +83,18 @@ class AttributeTest: XCTestCase {
         }
     }
 
+    func testCreatedXMLChildrenKeepAttributeCaseAfterDetachment() throws {
+        let doc = try Parser.xmlParser().parseInput("<root/>", "")
+        let parent = try doc.createElement("p")
+        let root = try XCTUnwrap(doc.select("root").first())
+        for child in [try parent.appendElement("a"), try root.prependElement("b")] {
+            try child.remove()
+            try child.attr("A", "upper").attr("a", "lower")
+            XCTAssertEqual(child.getAttributes()?.get(key: "A"), "upper")
+            XCTAssertEqual(child.getAttributes()?.get(key: "a"), "lower")
+        }
+    }
+
     func testDetachedAndClonedXHTMLKeepXMLAttributeNames() throws {
         let doc = try Parser.xmlParser().parseInput("<p xmlns='http://www.w3.org/1999/xhtml' A='one'/>", "")
         let p = try XCTUnwrap(doc.select("p").first())

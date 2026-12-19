@@ -969,6 +969,7 @@ open class Element: Node {
     @inline(__always)
     internal func appendElement(_ tagName: [UInt8]) throws -> Element {
         let child: Element = Element(try Tag.valueOf(tagName), getBaseUriUTF8())
+        child.usesXMLAttributeNames = usesXMLAttributeNames || physicalOwnerDocument()?.parsedAsXml == true
         try appendChild(child)
         return child
     }
@@ -990,6 +991,7 @@ open class Element: Node {
     @inline(__always)
     internal func prependElement(_ tagName: [UInt8]) throws -> Element {
         let child: Element = Element(try Tag.valueOf(tagName), getBaseUriUTF8())
+        child.usesXMLAttributeNames = usesXMLAttributeNames || physicalOwnerDocument()?.parsedAsXml == true
         try prependChild(child)
         return child
     }
