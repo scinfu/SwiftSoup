@@ -82,6 +82,13 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
         }
     }
 
+    func testExplicitMixedCaseRubyContainerEndTag() throws {
+        let doc = try Parser.htmlParser().settings(.preserveCase)
+            .parseInput("<ruby><RTC><rt>a</rt></RTC><rt>b</rt></ruby>", "")
+        let ruby = try XCTUnwrap(doc.select("ruby").first())
+        XCTAssertEqual(ruby.children().map { $0.tagName() }, ["RTC", "rt"])
+    }
+
     func testRubyAnnotationsRespectImpliedEndTagsAndContainers() throws {
         for settings in [ParseSettings.htmlDefault, .preserveCase] {
             let document = try Parser.htmlParser().settings(settings).parseInput(

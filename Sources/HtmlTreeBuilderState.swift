@@ -564,7 +564,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         tb.popStackToClose(tagName)
                         break
                     }
-                    let nodeName = node.nodeNameUTF8()
+                    // HTML end tags are normalized even when the DOM keeps
+                    // the original spelling. Stack positions use that spelling.
+                    let nodeName = node.tagNameNormalUTF8()
                     if equalsSlice(nodeName, nameSlice) {
                         tb.generateImpliedEndTags(nodeName)
                         if let tagId,
@@ -575,7 +577,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if Constants.InBodyEndAdoptionFormatters.contains(nodeName) {
                             tb.removeFromActiveFormattingElements(node)
                         }
-                        tb.popStackToClose(nodeName)
+                        tb.popStackToClose(node.nodeNameUTF8())
                         break
                     } else if (tb.isSpecial(node)) {
                         tb.error(self)
