@@ -596,11 +596,11 @@ open class Tag: Hashable, @unchecked Sendable {
         "device", "area", "basefont", "bgsound", "menuitem", "param", "source", "track"
     ].map { $0.utf8Array })
     private static let formatAsInlineTags: Set<[UInt8]> = Set([
-        "title", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "address", "li", "th", "td", "script", "style",
+        "title", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "listing", "address", "li", "th", "td", "script", "style",
         "ins", "del", "s"
     ].map { $0.utf8Array })
     private static let preserveWhitespaceTags: Set<[UInt8]> = Set([
-        "pre", "plaintext", "title", "textarea"
+        "pre", "listing", "plaintext", "title", "textarea"
         // script is not here as it is a data node, which always preserve whitespace
     ].map { $0.utf8Array })
     // todo: I think we just need submit tags, and can scrub listed
