@@ -771,12 +771,7 @@ open class Node: Equatable, Hashable {
     }
     
     private func addSiblingHtml(_ index: Int, _ html: String) throws {
-        try Validate.notNull(obj: parentNode)
-        
-        let context: Element? = parent() as? Element
-        
-        let nodes: Array<Node> = try Parser.parseMutationFragment(html.utf8Array, context, getBaseUriUTF8())
-        try parentNode?.addChildren(index, nodes)
+        try addSiblingHtml(index, html.utf8Array)
     }
     
     private func addSiblingHtml(_ index: Int, _ html: [UInt8]) throws {
@@ -784,7 +779,7 @@ open class Node: Equatable, Hashable {
         
         let context: Element? = parent() as? Element
         
-        let nodes: Array<Node> = try Parser.parseMutationFragment(html, context, getBaseUriUTF8())
+        let nodes: Array<Node> = try Parser.parseMutationFragment(html, context, context?.getBaseUriUTF8() ?? getBaseUriUTF8())
         try parentNode?.addChildren(index, nodes)
     }
     
@@ -1562,7 +1557,7 @@ open class Node: Equatable, Hashable {
         for node in nodes where node.parentNode === self {
             let idx = node.siblingIndex
             if idx < firstIndex { firstIndex = idx }
-            let parsed = try Parser.parseMutationFragment(html.utf8Array, context, node.getBaseUriUTF8())
+            let parsed = try Parser.parseMutationFragment(html.utf8Array, context, getBaseUriUTF8())
             guard !parsed.isEmpty else { continue }
             versionBumps += 1
             totalInserted += parsed.count

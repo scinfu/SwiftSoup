@@ -56,6 +56,11 @@ open class Document: Element {
     // next URL or cached selector read to look up bases in final tree order.
     internal var needsHTMLBaseRefresh = false
 
+    deinit {
+        // Retained descendants lose their document link during Node teardown.
+        refreshHTMLBaseIfNeeded()
+    }
+
     internal func resolvedHTMLBase(_ element: Element) -> [UInt8] {
         let fallback = _location.trim()
         guard let value = element.attrSlice(UTF8Arrays.href) else { return fallback }

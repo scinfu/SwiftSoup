@@ -132,6 +132,24 @@ final class NodeURLBoundaryTest: XCTestCase {
         }
     }
 
+    func testSiblingsOfBaseUseParentURL() throws {
+        let doc = try SwiftSoup.parse("<base href='assets/'><base href='b/'><base href='c/'>", location)
+        let bases = try doc.select("base")
+        try bases.first()?.after("<link href='single.css'>")
+        XCTAssertEqual(try doc.select("link").attr("abs:href"), "https://site.example/docs/assets/single.css")
+        try bases.after("<link href='sheet.css'>")
+        let urls = try doc.select("link[href=sheet.css]").map { try $0.absUrl("href") }
+        XCTAssertEqual(urls, Array(repeating: "https://site.example/docs/assets/sheet.css", count: 3))
+    }
+
+    func testRetainedLinkInheritsPendingBaseEditWhenDocumentIsReleased() throws {
+        var doc: Document? = try SwiftSoup.parse("<base href='one/'><a href='x'>x</a>", location)
+        let link = try XCTUnwrap(doc?.select("a").first())
+        try doc?.select("base").attr("href", "two/")
+        doc = nil
+        XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/two/x")
+    }
+
     func testMutationFragmentUsesTheDestinationBase() throws {
         let doc = try SwiftSoup.parse("<base href='/live/'>", location)
         let body = try XCTUnwrap(doc.body())
