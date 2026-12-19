@@ -111,6 +111,34 @@ class FormElementTest: XCTestCase {
 		XCTAssertEqual(try controlIDs(document, "form"), ["new"])
 	}
 
+	func testFosteredFormKeepsItsTableControls() throws {
+		let doc = try SwiftSoup.parse("<table><form id=f><tr><td><input id=x></td></tr></form></table>")
+		XCTAssertEqual(try controlIDs(doc, "#f"), ["x"])
+		let clone = try XCTUnwrap(doc.copy() as? Document)
+		XCTAssertEqual(try controlIDs(clone, "#f"), ["x"])
+	}
+
+	func testRemovingExplicitOwnerAfterMoveUsesCurrentAncestor() throws {
+		let doc = try SwiftSoup.parse("<form id=a><input id=x form=a></form><form id=b></form>")
+		let input = try XCTUnwrap(doc.getElementById("x"))
+		try doc.getElementById("b")?.appendChild(input)
+		XCTAssertEqual(try controlIDs(doc, "#a"), ["x"])
+		try input.removeAttr("form")
+		XCTAssertEqual(try controlIDs(doc, "#a"), [])
+		XCTAssertEqual(try controlIDs(doc, "#b"), ["x"])
+	}
+
+	func testAddingToResolvedControlListPreservesManualAssociations() throws {
+		let doc = try SwiftSoup.parse("<input id=x form=f><form id=f><input id=y></form><input id=z>")
+		let form = try XCTUnwrap(doc.getElementById("f") as? FormElement)
+		let z = try XCTUnwrap(doc.getElementById("z"))
+		form.elements().add(z)
+		form.elements().add(0, z)
+		XCTAssertEqual(try controlIDs(doc, "#f"), ["z", "x", "y", "z"])
+		try doc.getElementById("y")?.attr("form", "elsewhere")
+		XCTAssertEqual(try controlIDs(doc, "#f"), ["z", "x", "z"])
+	}
+
 	func testChangingFormAndIDAttributesUpdatesOwnership() throws {
 		let document = try SwiftSoup.parse("<form id=a><input id=x></form><form id=b></form>")
 		let control = try XCTUnwrap(document.getElementById("x"))
