@@ -2,6 +2,43 @@ import XCTest
 import SwiftSoup
 
 final class XmlFragmentMutationTest: XCTestCase {
+    func testEditsInheritNamespacesAndRestoreThemBetweenSiblings() throws {
+        let xml = """
+        <root xmlns="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg">
+          <section xmlns:s="http://www.w3.org/1998/Math/MathML" xmlns:S="http://www.w3.org/2000/svg"><slot/></section>
+        </root>
+        """
+        let original = try SwiftSoup.parseXML(xml)
+        for doc in [original, original.copy() as! Document] {
+            let section = try XCTUnwrap(doc.select("section").first())
+            let slot = try XCTUnwrap(section.children().first())
+            try slot.html("""
+                <p/><s:mi/><g xmlns="" xmlns:s="http://www.w3.org/2000/svg"><s:path/></g>
+                <s:mo/><rect xmlns="http://www.w3.org/2000/svg"/><span/><S:path/>
+                """)
+            XCTAssertEqual(slot.children().map { $0.namespace() }, [.html, .mathml, .other, .mathml, .svg, .html, .svg])
+            XCTAssertEqual(slot.child(2).children().first()?.namespace(), .svg)
+            try slot.before("<s:mn/>")
+            try section.after("<s:circle/>")
+            XCTAssertEqual(section.children().first()?.namespace(), .mathml)
+            XCTAssertEqual(doc.children().first()?.children().last()?.namespace(), .svg)
+        }
+    }
+
+    func testEditsUseCurrentDeclarationsAndLeaveStandaloneFragmentsUnbound() throws {
+        let doc = try SwiftSoup.parseXML("<root xmlns='http://www.w3.org/2000/svg'><slot/></root>")
+        let root = try XCTUnwrap(doc.children().first())
+        let slot = try XCTUnwrap(root.children().first())
+        try root.attr("xmlns", "http://www.w3.org/1998/Math/MathML")
+        try slot.append("<mi/>")
+        XCTAssertEqual(slot.children().first()?.namespace(), .mathml)
+        try slot.attr("xmlns", "")
+        try slot.prepend("<plain/>")
+        XCTAssertEqual(slot.children().first()?.namespace(), .other)
+        let plain = try Parser.parseXmlFragment("<plain/>", "").first as? Element
+        XCTAssertEqual(plain?.namespace(), .other)
+    }
+
     func testEditsInAnXmlDocumentUseXmlNestingAndNames() throws {
         let doc = try SwiftSoup.parseXML("<Feed><Entries/></Feed>")
         let entries = try XCTUnwrap(doc.select("Entries").first())
