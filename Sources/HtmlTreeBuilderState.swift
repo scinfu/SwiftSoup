@@ -826,9 +826,10 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if let attrs = startTag._attributes,
                            let html = tb.getFromStack(UTF8Arrays.html) {
                             let htmlAttrs = html.getAttributes()!
-                            let beforeCount = htmlAttrs.size()
+                            // Even ignored duplicates can reintroduce an attribute
+                            // after a later edit removes it from the original tag.
                             htmlAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
-                            if tb.tracksSourceRanges, htmlAttrs.size() != beforeCount {
+                            if tb.tracksSourceRanges {
                                 tb.clearSourceRanges(fromElement: html)
                                 tb.markStructuralChange(html)
                             }
@@ -841,9 +842,8 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         startTag.ensureAttributes()
                         if let attrs = startTag._attributes {
                             let bodyAttrs = body.getAttributes()!
-                            let beforeCount = bodyAttrs.size()
                             bodyAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
-                            if tb.tracksSourceRanges, bodyAttrs.size() != beforeCount {
+                            if tb.tracksSourceRanges {
                                 tb.clearSourceRanges(fromElement: body)
                                 tb.markStructuralChange(body)
                             }

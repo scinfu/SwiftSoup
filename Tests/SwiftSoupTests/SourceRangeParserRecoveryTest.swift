@@ -67,6 +67,15 @@ final class SourceRangeParserRecoveryTest: XCTestCase {
         }
     }
 
+    func testIgnoredDuplicateAttributesStayRemovedWhenPatchingSource() throws {
+        try assertSourceTrackedRoundTrip("<html lang=en><head></head><body></body></html><html lang=fr>") {
+            try $0.select("html").removeAttr("lang")
+        }
+        try assertSourceTrackedRoundTrip("<html><head></head><body lang=en></body></html><body lang=fr>") {
+            try $0.select("body").removeAttr("lang")
+        }
+    }
+
     func testLateBodyAndHtmlMutationsInvalidateCompletedSourceRanges() throws {
         let cases = [
             "<html><head></head><body><p>hi</p></body><p>extra</p></html>",
