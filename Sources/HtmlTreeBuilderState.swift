@@ -1161,6 +1161,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         var furthestBlock: Element? = nil
                         var commonAncestor: Element? = nil
                         var seenFormattingElement: Bool = false
+                        var formatIndex = 0
                         let stack: Array<Element> = tb.stack
                         // the spec doesn't limit to < 64, but in degenerate cases (9000+ stack depth) self prevents
                         // run-aways
@@ -1170,6 +1171,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             let el: Element = stack[si]
                             if (el == formatEl) {
                                 commonAncestor = stack[si - 1]
+                                formatIndex = si
                                 seenFormattingElement = true
                             } else if seenFormattingElement {
                                 if tb.isSpecial(el) {
@@ -1183,6 +1185,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             tb.removeFromActiveFormattingElements(formatEl)
                             return true
                         }
+                        // The furthest block and the elements above it hold this
+                        // tag in their source, but the steps below move their content.
+                        tb.clearSourceRanges(from: formatIndex + 1)
 
                         // todo: Let a bookmark note the position of the formatting element in the list of active formatting elements relative to the elements on either side of it in the list.
                         // does that mean: int pos of format el in list?

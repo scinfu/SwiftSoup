@@ -1927,15 +1927,30 @@ class HtmlTreeBuilder: TreeBuilder {
         formattingScopeTagNamesDirty = false
     }
     
+    /// Drops the source ranges of the open elements from `index` to the top of the stack.
+    /// The parser is moving nodes that were read inside those elements, so their
+    /// source no longer matches their children and must not be reused.
+    func clearSourceRanges(from index: Int) {
+        guard tracksSourceRanges, index < stack.count else { return }
+        for element in stack[index...] {
+            element.sourceRange = nil
+        }
+    }
+
     func insertInFosterParent(_ input: Node) throws {
         // Fostered nodes belong to a newer template rather than the live table.
         if let templateIndex = stack.lastIndex(where: { $0.namespace() == .html && $0.tagNameNormal() == "template" }),
            templateIndex > (stack.lastIndex(where: { $0.namespace() == .html && $0.tagNameNormal() == "table" }) ?? -1) {
+            clearSourceRanges(from: templateIndex + 1)
             try stack[templateIndex].appendChild(input)
             return
         }
         let fosterParent: Element?
-        let lastTable: Element? = getFromStack(UTF8Arrays.table)
+        let lastTableIndex = lastIndexOfStackName(UTF8Arrays.table)
+        let lastTable: Element? = lastTableIndex.map { stack[$0] }
+        // The input was read inside the table (or the open rows above it), but it
+        // is placed before the table. Their source would print it a second time.
+        clearSourceRanges(from: lastTableIndex ?? 1)
         var isLastTableParent: Bool = false
         if let lastTable = lastTable {
             if (lastTable.parent() != nil) {
