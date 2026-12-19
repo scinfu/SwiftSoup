@@ -1393,12 +1393,13 @@ open class Element: Node {
      - returns: the first sibling that is an element (aka the parent's first element child)
      */
     public func firstElementSibling() -> Element? {
-        guard parentNode?.indexOfChild(self) != nil else { return nil }
         // todo: should firstSibling() exclude this?
         let parent = parent()
         if let parent {
             let parentType = type(of: parent)
             if parentType == Element.self || parentType == Document.self || parentType == FormElement.self {
+                // An override can project a different parent without a stored link.
+                if parent === parentNode && parent.indexOfChild(self) == nil { return nil }
                 var endpoint: Element?
                 for node in parent.childNodes {
                     if let element = node as? Element {
@@ -1449,11 +1450,12 @@ open class Element: Node {
      */
     @inline(__always)
     public func lastElementSibling() -> Element? {
-        guard parentNode?.indexOfChild(self) != nil else { return nil }
         let parent = parent()
         if let parent {
             let parentType = type(of: parent)
             if parentType == Element.self || parentType == Document.self || parentType == FormElement.self {
+                // An override can project a different parent without a stored link.
+                if parent === parentNode && parent.indexOfChild(self) == nil { return nil }
                 var endpoint: Element?
                 for node in parent.childNodes.reversed() {
                     if let element = node as? Element {
