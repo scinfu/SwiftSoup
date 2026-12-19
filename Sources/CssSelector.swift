@@ -1093,7 +1093,10 @@ open class CssSelector {
                 }
                 let keyPart = attrPart[..<eq]
                 var valuePart = attrPart[attrPart.index(after: eq)...]
-                if keyPart.isEmpty || valuePart.isEmpty {
+                // Let the parser strip CSS padding before interpreting quotes.
+                // Descendant plans can reach here with spaces inside brackets.
+                guard !keyPart.isEmpty, let first = valuePart.utf8.first, let last = valuePart.utf8.last,
+                      !StringUtil.isAsciiWhitespaceByte(first), !StringUtil.isAsciiWhitespaceByte(last) else {
                     return .none
                 }
                 if (valuePart.first == "\"" && valuePart.last == "\"") || (valuePart.first == "'" && valuePart.last == "'") {
