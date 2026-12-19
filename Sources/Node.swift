@@ -675,7 +675,7 @@ open class Node: Equatable, Hashable {
     @inline(__always)
     @usableFromInline
     internal func setSourceRangeEnd(_ end: Int) {
-        guard var range = sourceRange else { return }
+        guard var range = sourceRange, end >= range.end else { return }
         range.end = end
         sourceRange = range
         sourceRangeIsComplete = true

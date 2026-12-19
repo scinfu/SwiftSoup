@@ -439,6 +439,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 } else if TagSets.baseEtc3.containsCaseInsensitive(startTag) {
                     tb.error(self)
                     let head: Element = tb.getHeadElement()!
+                    if head.sourceRangeIsComplete {
+                        tb.clearCompletedSourceRanges(from: head)
+                    }
                     try tb.push(head)
                     defer { tb.removeFromStack(head) }
                     try tb.process(t, .InHead)
@@ -807,7 +810,12 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         if let attrs = startTag._attributes,
                            let html = tb.getFromStack(UTF8Arrays.html) {
                             let htmlAttrs = html.getAttributes()!
+                            let beforeCount = htmlAttrs.size()
                             htmlAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
+                            if tb.tracksSourceRanges, htmlAttrs.size() != beforeCount {
+                                tb.clearSourceRanges(fromElement: html)
+                                tb.markStructuralChange(html)
+                            }
                         }
                     }
                 case .body:
@@ -817,7 +825,12 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         startTag.ensureAttributes()
                         if let attrs = startTag._attributes {
                             let bodyAttrs = body.getAttributes()!
+                            let beforeCount = bodyAttrs.size()
                             bodyAttrs.addAllIfAbsentIgnoreCase(incoming: attrs)
+                            if tb.tracksSourceRanges, bodyAttrs.size() != beforeCount {
+                                tb.clearSourceRanges(fromElement: body)
+                                tb.markStructuralChange(body)
+                            }
                         }
                     }
                 case .input:
