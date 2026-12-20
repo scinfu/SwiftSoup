@@ -85,9 +85,9 @@ open class Document: Element {
         applyHTMLBase(_location.trim())
     }
 
-    internal func applyHTMLBase(_ uri: [UInt8]) {
+    internal func applyHTMLBase(_ uri: [UInt8], to subtree: Node? = nil) {
         let fallback = _location.trim()
-        var pending: [Node] = [self]
+        var pending: [Node] = [subtree ?? self]
         while let node = pending.popLast() {
             guard !node.hasExplicitBaseUri else { continue }
             let element = node as? Element

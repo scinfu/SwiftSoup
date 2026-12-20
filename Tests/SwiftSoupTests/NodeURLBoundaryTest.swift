@@ -96,6 +96,35 @@ final class NodeURLBoundaryTest: XCTestCase {
         XCTAssertEqual(try link.absUrl("href"), "https://site.example/docs/x")
     }
 
+    func testAdoptedLinksInheritTheirDestinationBase() throws {
+        for prefix in ["", "<base href='/live/'>"] {
+            let source = try SwiftSoup.parse("<a href='one'>a</a><section><a href='two'>b</a></section>", location)
+            let target = try SwiftSoup.parse(prefix + "<main></main>", "https://target.example/docs/")
+            let host = try XCTUnwrap(target.select("main").first())
+            let link = try XCTUnwrap(source.select("a").first())
+            let section = try XCTUnwrap(source.select("section").first())
+            let expected = prefix.isEmpty ? "https://target.example/docs/" : "https://target.example/live/"
+            try host.appendChild(link)
+            XCTAssertEqual(try link.absUrl("href"), expected + "one")
+            try host.appendChild(section)
+            XCTAssertEqual(try section.select("a").attr("abs:href"), expected + "two")
+            try host.appendChild(try source.createElement("a").attr("href", "three"))
+            XCTAssertEqual(try host.children().last()?.absUrl("href"), expected + "three")
+        }
+    }
+
+    func testAdoptionRespectsExplicitOverridesOnParentAndChild() throws {
+        let target = try SwiftSoup.parse("<main></main>", location)
+        let host = try XCTUnwrap(target.select("main").first())
+        try host.setBaseUri("https://parent.example/")
+        let source = try SwiftSoup.parse("<a href='x'></a><a href='y'></a>", "https://source.example/")
+        let links = try source.select("a").array()
+        try links[1].setBaseUri("https://child.example/")
+        try host.insertChildren(0, links)
+        XCTAssertEqual(try links[0].absUrl("href"), "https://parent.example/x")
+        XCTAssertEqual(try links[1].absUrl("href"), "https://child.example/y")
+    }
+
     func testMovingBaseBetweenDocumentsAndTemplateUsesEachOriginalLocation() throws {
         let source = try SwiftSoup.parse("<base href='images/'><a href='a'>a</a>", location)
         let target = try SwiftSoup.parse("<base href='/old/'><template></template><a href='b'>b</a>", "https://other.example/page")

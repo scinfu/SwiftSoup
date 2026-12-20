@@ -7,16 +7,37 @@
 
 import Foundation
 
+extension Element {
+    // Programmatic form elements need not be FormElement instances.
+    internal var isHTMLFormOrTemplate: Bool {
+        namespace() == .html && (tagNameNormalUTF8() == UTF8Arrays.form || tagNameNormal() == "template")
+    }
+}
+
 /**
  A HTML Form Element provides ready access to the form fields/controls that are associated with it. It also allows a
  form to easily be submitted.
  */
 public class FormElement: Element {
-    private enum Association {
-        case parser
-        case manual(index: Int?)
+    // The HTML table parser may associate controls outside the form's
+    // subtree. Neither the control nor its old parent should be kept alive.
+    private struct ParsedControl {
+        weak var control: Element?
+        weak var parent: Node?
+
+        init(_ element: Element) {
+            control = element
+            parent = element.parentNode
+        }
+
+        var attached: Element? {
+            guard let parent, let control, control.parentNode === parent else { return nil }
+            return control
+        }
     }
-    private var associations: [(control: Element, origin: Association)] = []
+    private var parsedControls: [ParsedControl] = []
+    private var manualControls: [(control: Element, index: Int?)] = []
+    private weak var controlList: ControlList?
 
     // A resolved list can contain an ancestor (e.g. a fieldset). Let the
     // caller retain the snapshot and forward explicit additions to the form.
@@ -25,12 +46,12 @@ public class FormElement: Element {
 
         override func add(_ element: Element) {
             super.add(element)
-            form?.addElement(element)
+            form?.manualControls.append((element, nil))
         }
 
         override func add(_ index: Int, _ element: Element) {
             super.add(index, element)
-            form?.associations.append((element, .manual(index: index)))
+            form?.manualControls.append((element, index))
         }
     }
 
@@ -80,7 +101,7 @@ public class FormElement: Element {
         while let node = pending.popLast() {
             guard let child = node as? Element else { continue }
             if child.namespace() == .html {
-                if child is FormElement || child.tagNameNormal() == "template" { continue }
+                if child.isHTMLFormOrTemplate { continue }
                 if child.tag().isFormListed(), !child.hasAttr(UTF8Arrays.form) {
                     controls.append(child)
                 }
@@ -89,30 +110,32 @@ public class FormElement: Element {
         }
 
         var external = explicitlyOwnedControls()
-        for (control, origin) in associations {
-            guard case .parser = origin, !control.hasAttr(UTF8Arrays.form),
+        for association in parsedControls {
+            guard let control = association.attached, !control.hasAttr(UTF8Arrays.form),
+                  control.textMutationRoot() === textMutationRoot(),
                   !Self.hasFormOrTemplateAncestor(control) else { continue }
             external.append(control)
         }
         if !external.isEmpty {
             controls = inTreeOrder(controls + external)
         }
-        for (control, origin) in associations {
-            guard case .manual(let index) = origin else { continue }
+        for (control, index) in manualControls {
             controls.insert(control, at: min(index ?? controls.count, controls.count))
+        }
+        if let controlList {
+            controlList.replaceContents(controls)
+            return controlList
         }
         let result = ControlList(controls)
         result.form = self
+        controlList = result
         return result
     }
 
     private static func hasFormOrTemplateAncestor(_ control: Element) -> Bool {
         var node = control.parentNode
         while let ancestor = node {
-            if let element = ancestor as? Element, element.namespace() == .html,
-               element is FormElement || element.tagNameNormal() == "template" {
-                return true
-            }
+            if let element = ancestor as? Element, element.isHTMLFormOrTemplate { return true }
             node = ancestor.parentNode
         }
         return false
@@ -166,7 +189,7 @@ public class FormElement: Element {
         // Keep parser-only associations such as a form fostered out of a
         // table. Ordinary descendants derive their owner from the live tree.
         if !Self.hasFormOrTemplateAncestor(element) && !element.hasAttr(UTF8Arrays.form) {
-            associations.append((element, .parser))
+            parsedControls.append(ParsedControl(element))
         }
     }
 
@@ -177,7 +200,11 @@ public class FormElement: Element {
      */
     @discardableResult
     public func addElement(_ element: Element) -> FormElement {
-        associations.append((element, .manual(index: nil)))
+        if let controlList {
+            controlList.add(element)
+        } else {
+            manualControls.append((element, nil))
+        }
         return self
     }
 
@@ -271,7 +298,10 @@ public class FormElement: Element {
     ) {
         var associatedIDs: Set<ObjectIdentifier> = []
         for (original, _) in formCopies {
-            for (control, _) in original.associations {
+            for control in original.parsedControls.compactMap(\.attached) {
+                associatedIDs.insert(ObjectIdentifier(control))
+            }
+            for (control, _) in original.manualControls {
                 associatedIDs.insert(ObjectIdentifier(control))
             }
         }
@@ -296,15 +326,21 @@ public class FormElement: Element {
         for (original, clone) in formCopies {
             // Preserve explicit order/duplicates and references outside the
             // copied tree; remap only controls that were structurally cloned.
-            clone.associations = original.associations.map { control, origin in
-                (controls[ObjectIdentifier(control)] ?? control, origin)
+            clone.parsedControls = original.parsedControls.compactMap { association in
+                guard let control = association.attached,
+                      let cloned = controls[ObjectIdentifier(control)] else { return nil }
+                return ParsedControl(cloned)
+            }
+            clone.manualControls = original.manualControls.map { control, index in
+                (controls[ObjectIdentifier(control)] ?? control, index)
             }
         }
     }
 
 	public override func copy(clone: Node, parent: Node?) -> Node {
 		let clone = clone as! FormElement
-		clone.associations = associations
+		clone.parsedControls = parsedControls
+		clone.manualControls = manualControls
 		return super.copy(clone: clone, parent: parent)
 	}
 }

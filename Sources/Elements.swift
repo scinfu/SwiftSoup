@@ -839,6 +839,12 @@ open class Elements: NSCopying {
 		return this[i]
 	}
 
+	/// Refresh a retained form control list without treating the resolved
+	/// entries as manual additions.
+	internal func replaceContents(_ elements: [Element]) {
+		this = elements
+	}
+
 	/// Returns all elements.
 	open func array() -> Array<Element> {
 		return this

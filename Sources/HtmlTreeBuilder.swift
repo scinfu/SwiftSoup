@@ -54,8 +54,7 @@ class HtmlTreeBuilder: TreeBuilder {
     private var fallbackBaseUri: [UInt8]?
     private var headElement: Element? // the current head element
     private var formElement: FormElement? // the current form element
-    private var fragmentContextForm: FormElement? // external form whose associations commit only after fragment parsing succeeds
-    private var pendingFragmentFormAssociations: [Element] = []
+    private var fragmentContextForm: FormElement? // parsing context only, never mutated by the fragment parser
     private var contextElement: Element? // fragment parse context -- could be null even if fragment parsing
     private var formattingElements: Array<Element?> = Array<Element?>() // active (open) formatting elements
     private var pendingTableCharacters: Array<PendingTableCharacter> =  Array<PendingTableCharacter>() // chars in table to be shifted out
@@ -158,7 +157,6 @@ class HtmlTreeBuilder: TreeBuilder {
         defer {
             constructingFragment = false
             stackTrackingDirty = true
-            pendingFragmentFormAssociations.removeAll(keepingCapacity: true)
             fragmentContextForm = nil
         }
         contextElement = context
@@ -201,14 +199,14 @@ class HtmlTreeBuilder: TreeBuilder {
             try push(root!)
             resetInsertionMode()
             
-            // setup form element to nearest form on context (up ancestor chain). ensures form controls are associated
-            // with form correctly
+            // A form or template boundary prevents an outer form from
+            // supplying the fragment's parsing context.
             let contextChain: Elements = context.parents()
             contextChain.add(0, context)
             for parent: Element in contextChain.array() {
-                if let x = (parent as? FormElement) {
-                    formElement = x
-                    fragmentContextForm = x
+                if parent.isHTMLFormOrTemplate {
+                    formElement = parent as? FormElement
+                    fragmentContextForm = formElement
                     break
                 }
             }
@@ -220,11 +218,6 @@ class HtmlTreeBuilder: TreeBuilder {
         constructingFragment = true
         resetStackTracking()
         try runParser()
-        if let fragmentContextForm {
-            for element in pendingFragmentFormAssociations {
-                fragmentContextForm.addParsedControl(element)
-            }
-        }
         if (context != nil && root != nil) {
             return root!.getChildNodes()
         } else {
@@ -705,13 +698,11 @@ class HtmlTreeBuilder: TreeBuilder {
             }
         }
         
-        // connect form controls to their form element
-        if let n = (node as? Element), n.tag().isFormListed(), n.namespace() == .html, !hasTemplateMode() {
-            if constructingFragment, let formElement, formElement === fragmentContextForm {
-                pendingFragmentFormAssociations.append(n)
-            } else {
-                formElement?.addParsedControl(n)
-            }
+        // The context form lives outside the fragment. Its controls follow
+        // the destination tree only after the caller inserts the nodes.
+        if let formElement, formElement !== fragmentContextForm, !hasTemplateMode(),
+           let control = node as? Element, control.namespace() == .html, control.tag().isFormListed() {
+            formElement.addParsedControl(control)
         }
     }
     

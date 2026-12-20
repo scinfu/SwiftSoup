@@ -999,6 +999,7 @@ open class Node: Equatable, Hashable {
         guard let index = indexOfChild(out) else {
             throw Exception.Error(type: .IllegalArgumentException, Message: "Replacement target is no longer a child")
         }
+        input.inheritHTMLBase(from: self)
         childNodes[index] = input
         input.setOwnedParentNode(self)
         input.setSiblingIndex(index)
@@ -1179,6 +1180,11 @@ open class Node: Equatable, Hashable {
                 oldParent.textMutationRoot().textMutationVersion &+= removedIds.count
             }
         }
+        if let targetDoc {
+            for child in children {
+                child.inheritHTMLBase(from: self, in: targetDoc)
+            }
+        }
     }
 
     @inline(__always)
@@ -1307,6 +1313,17 @@ open class Node: Equatable, Hashable {
         try child.setParentNode(self)
     }
 
+    // A move can change a link's base even when neither tree contains a
+    // <base> element. Update only the incoming subtree. If the edit changes
+    // the winning <base>, the document refresh runs after insertion as usual.
+    @usableFromInline
+    internal func inheritHTMLBase(from parent: Node, in destination: Document? = nil) {
+        guard !hasExplicitBaseUri, let inherited = parent.baseUri, baseUri != inherited,
+              let document = destination ?? parent.physicalOwnerDocument(),
+              !document.parsedAsXml, !document.isBulkBuilding else { return }
+        document.applyHTMLBase(inherited, to: self)
+    }
+
     /// Reparents a child that the caller immediately inserts into `self.childNodes`.
     @inline(__always)
     @usableFromInline
@@ -1316,6 +1333,7 @@ open class Node: Equatable, Hashable {
             child.preserveSourceBufferAcrossDocumentAdoption(to: self)
             try oldParent.removeChild(child, preserveSourceBufferOnDetachment: false)
         }
+        child.inheritHTMLBase(from: self)
         child.setOwnedParentNode(self)
     }
 
