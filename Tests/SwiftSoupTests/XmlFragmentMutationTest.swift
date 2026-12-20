@@ -2,6 +2,19 @@ import XCTest
 import SwiftSoup
 
 final class XmlFragmentMutationTest: XCTestCase {
+    func testDetachedXMLContextsKeepXMLFragmentParsing() throws {
+        let doc = try SwiftSoup.parseXML("<root xmlns:s='http://www.w3.org/2000/svg'/>")
+        let root = try XCTUnwrap(doc.children().first())
+        try root.remove()
+        for context in [root, try XCTUnwrap(root.copy() as? Element)] {
+            try context.html("<Mixed A='1' a='2'/><s:rect/>")
+            XCTAssertEqual(context.children().map { $0.tagName() }, ["Mixed", "s:rect"])
+            XCTAssertEqual(context.children().last()?.namespace(), .svg)
+            XCTAssertEqual(context.children().first()?.getAttributes()?.get(key: "A"), "1")
+            XCTAssertEqual(context.children().first()?.getAttributes()?.get(key: "a"), "2")
+        }
+    }
+
     func testEditsInheritNamespacesAndRestoreThemBetweenSiblings() throws {
         let xml = """
         <root xmlns="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg">

@@ -180,6 +180,12 @@ public class Parser {
     /// and settings, independently of its current serialization settings.
     internal static func parseMutationFragment(_ markup: [UInt8], _ context: Element?, _ baseUri: [UInt8]) throws -> [Node] {
         guard let document = context?.ownerDocument() else {
+            // Detached XML nodes retain their syntax and local namespace
+            // declarations, but no longer have document-specific settings.
+            if let context, context.usesXMLAttributeNames {
+                let builder = XmlTreeBuilder()
+                return try builder.parseFragment(markup, baseUri, .noTracking(), builder.defaultSettings(), context: context)
+            }
             return try parseFragment(markup, context, baseUri)
         }
         if document.parsedAsXml {
