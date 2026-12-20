@@ -69,6 +69,60 @@ class FormElementTest: XCTestCase {
 		XCTAssertNil(releasedForm)
 	}
 
+	func testParsingFragmentDoesNotAssociateDetachedControlsWithContextForm() throws {
+		let doc = try SwiftSoup.parse("<form id=f><div id=host></div></form>")
+		let host = try XCTUnwrap(doc.getElementById("host"))
+		let fragment = try Parser.parseFragment("<input id=x>", host, [])
+		XCTAssertEqual(try controlIDs(doc, "#f"), [])
+		try host.insertChildren(0, fragment)
+		XCTAssertEqual(try controlIDs(doc, "#f"), ["x"])
+		try fragment[0].remove()
+		XCTAssertEqual(try controlIDs(doc, "#f"), [])
+	}
+
+	func testProgrammaticNestedFormStopsImplicitAssociation() throws {
+		let doc = try SwiftSoup.parse("<form id=outer></form>")
+		let outer = try XCTUnwrap(doc.getElementById("outer") as? FormElement)
+		let inner = try outer.appendElement("form")
+		try inner.appendElement("input")
+		try inner.append("<button>Submit</button>")
+		XCTAssertTrue(outer.elements().isEmpty())
+	}
+
+	func testRetainedControlListReflectsManualAdditions() throws {
+		let doc = try SwiftSoup.parse("<form id=f><input id=x></form><input id=y>")
+		let form = try XCTUnwrap(doc.getElementById("f") as? FormElement)
+		let y = try XCTUnwrap(doc.getElementById("y"))
+		let first = form.elements()
+		let second = form.elements()
+		form.addElement(y)
+		second.add(0, y)
+		XCTAssertEqual(first.map { $0.id() }, ["y", "x", "y"])
+		XCTAssertEqual(second.map { $0.id() }, ["y", "x", "y"])
+		XCTAssertEqual(form.elements().map { $0.id() }, ["y", "x", "y"])
+	}
+
+	func testReplacingFormContentsReleasesEarlierControls() throws {
+		let doc = try SwiftSoup.parse("<form id=f></form>")
+		let form = try XCTUnwrap(doc.getElementById("f") as? FormElement)
+		try form.html("<input id=old>")
+		weak var old = form.elements().first()
+		XCTAssertNotNil(old)
+		try form.html("<input id=new>")
+		XCTAssertEqual(form.elements().map { $0.id() }, ["new"])
+		XCTAssertNil(old)
+	}
+
+	func testFosteredControlLosesAssociationAfterDetachment() throws {
+		let doc = try SwiftSoup.parse("<table><form id=f><tr><td><input id=x></td></tr></form></table>")
+		let control = try XCTUnwrap(doc.getElementById("x"))
+		XCTAssertEqual(try controlIDs(doc, "#f"), ["x"])
+		try control.remove()
+		XCTAssertEqual(try controlIDs(doc, "#f"), [])
+		try doc.body()?.appendChild(control)
+		XCTAssertEqual(try controlIDs(doc, "#f"), [])
+	}
+
 	func testAppendedControlsResolveAgainstDestinationOnlyForDOMEdits() throws {
 		let document = try SwiftSoup.parse("<form id=a></form><form id=b></form>")
 		let host = try XCTUnwrap(document.getElementById("a"))
