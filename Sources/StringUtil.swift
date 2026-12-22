@@ -1309,7 +1309,17 @@ open class StringUtil {
         }
     }
     
-    
+    // The URL Standard ignores C0 controls and spaces around a URL, and tabs
+    // and newlines anywhere in it. Foundation escapes them or rejects the URL.
+    // Not part of resolve(_:relUrl:): the cleaner has its own whitespace modes.
+    static func strippingIgnoredURLCharacters(_ input: String) -> String {
+        let bytes = input.utf8
+        guard bytes.contains(where: { $0 <= 0x20 }) else { return input }
+        guard let first = bytes.firstIndex(where: { $0 > 0x20 }),
+              let last = bytes.lastIndex(where: { $0 > 0x20 }) else { return "" }
+        return String(decoding: bytes[first...last].filter { $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }, as: UTF8.self)
+    }
+
     // Foundation may escape every '%' when a query also contains an unescaped
     // character (see #268). Decoding the query first would turn %26 into '&'.
     private static func escapingQuery(in input: String) -> String {

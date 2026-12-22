@@ -488,7 +488,8 @@ open class Node: Equatable, Hashable {
         if (!hasAttr(keyStr)) {
             return Node.empty // nothing to make absolute with
         } else {
-            return StringUtil.resolve(String(decoding: getBaseUriUTF8(), as: UTF8.self), relUrl: try attr(keyStr)).utf8Array
+            let relUrl = StringUtil.strippingIgnoredURLCharacters(try attr(keyStr))
+            return StringUtil.resolve(String(decoding: getBaseUriUTF8(), as: UTF8.self), relUrl: relUrl).utf8Array
         }
     }
     

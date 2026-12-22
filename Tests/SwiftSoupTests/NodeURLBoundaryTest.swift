@@ -202,6 +202,31 @@ final class NodeURLBoundaryTest: XCTestCase {
         XCTAssertEqual(doc.getBaseUri(), "https://site.example/docs/three/")
     }
 
+    func testIgnoredWhitespaceAndControlsInURLs() throws {
+        for (value, expected) in [
+            (" next.html ", "https://site.example/docs/next.html"),
+            ("\n\t/x\r\n", "https://site.example/x"),
+            (" https://other.example/a ", "https://other.example/a"),
+            ("\u{01}next.html\u{1F}", "https://site.example/docs/next.html"),
+            ("long/\r\n\tpath.html", "https://site.example/docs/long/path.html"),
+            ("java\nscript:void(0)", "javascript:void(0)"),
+            (" ", location)
+        ] {
+            let link = try SwiftSoup.parse("<a>x</a>", location).select("a").first()!
+            try link.attr("href", value)
+            XCTAssertEqual(try link.absUrl("href"), expected, value.debugDescription)
+            XCTAssertEqual(try link.attr("abs:href"), expected, value.debugDescription)
+            XCTAssertEqual(try link.attr("href"), value)
+        }
+    }
+
+    func testPaddedBaseHrefSetsTheBase() throws {
+        for value in [" https://other.example/a/ ", "\nhttps://other.example/\na/"] {
+            let doc = try SwiftSoup.parse("<base href='\(value)'><a href='next'>Next</a>", location)
+            XCTAssertEqual(try doc.select("a").attr("abs:href"), "https://other.example/a/next", value.debugDescription)
+        }
+    }
+
     func testAbsentBaseURIResolvesAbsoluteAttributeWithoutCrashing() throws {
         let node = TextNode("text", nil)
         try node.attr("href", "https://example.test/path")
