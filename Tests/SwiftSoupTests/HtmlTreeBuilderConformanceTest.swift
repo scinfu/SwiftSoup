@@ -119,6 +119,21 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
         XCTAssertEqual(try body.child(0).text(), "one")
     }
 
+    func testListItemStartTagsDoNotAddAnEmptyParagraph() throws {
+        let cases = [
+            ("<ul><li><p>a<li>b</ul>", "<ul><li><p>a</p></li><li>b</li></ul>"),
+            ("<ul><li><div><p>a<li>b</ul>", "<ul><li><div><p>a</p></div></li><li>b</li></ul>"),
+            ("<dl><dt><p>a<dd><p>b<dt>c</dl>", "<dl><dt><p>a</p></dt><dd><p>b</p></dd><dt>c</dt></dl>"),
+            ("<p>a<li>b", "<p>a</p><li>b</li>")
+        ]
+        for (html, expected) in cases {
+            let parser = Parser.htmlParser().settings(ParseSettings(false, false, false))
+            let document = try parser.parseInput(html, "")
+            document.outputSettings().prettyPrint(pretty: false)
+            XCTAssertEqual(try document.body()?.html(), expected, html)
+        }
+    }
+
     func testSelectClosesOptionAndGroupBeforeSibling() throws {
         for (separator, expected) in [
             ("<optgroup>", ["optgroup", "optgroup"]),

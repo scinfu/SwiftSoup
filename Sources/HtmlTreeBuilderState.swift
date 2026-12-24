@@ -682,7 +682,8 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 }
                 @inline(__always)
                 func closePIfInButtonScope() throws {
-                    if currentTagId == .p {
+                    // Closing an li, dd or dt may already have popped the p.
+                    if tb.currentElement()?._tag.tagId == .p {
                         try tb.processEndTag(UTF8Arrays.p)
                         return
                     }
