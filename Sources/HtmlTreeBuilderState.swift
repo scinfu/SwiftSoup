@@ -1583,15 +1583,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
         case .InTable:
             func anythingElse(_ t: Token, _ tb: HtmlTreeBuilder)throws->Bool {
                 tb.error(self)
-                var processed: Bool
-                if let cur = tb.currentElement(), TagSets.table.contains(cur.nodeNameUTF8()) {
-                    processed = try tb.withFosterInserts(true) {
-                        try tb.process(t, .InBody)
-                    }
-                } else {
-                    processed = try tb.process(t, .InBody)
+                return try tb.withFosterInserts(true) {
+                    try tb.process(t, .InBody)
                 }
-                return processed
             }
 
             if (t.isCharacter()) {
@@ -1784,18 +1778,13 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                 if !tb.pendingTableCharactersIsEmpty() {
                     let tempChar = Token.Char()
                     let pending = tb.takePendingTableCharacters()
-                    let inTable = tb.currentElement() != nil && TagSets.table.contains(tb.currentElement()!.nodeNameUTF8())
                     for character in pending {
                         switch character {
                         case .slice(let slice):
                             if (!HtmlTreeBuilderState.isWhitespace(slice)) {
                                 // InTable anything else section:
                                 tb.error(self)
-                                if inTable {
-                                    _ = try tb.withFosterInserts(true) {
-                                        try tb.process(tempChar.data(slice), .InBody)
-                                    }
-                                } else {
+                                _ = try tb.withFosterInserts(true) {
                                     try tb.process(tempChar.data(slice), .InBody)
                                 }
                             } else {
@@ -1805,11 +1794,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             if (!HtmlTreeBuilderState.isWhitespace(bytes)) {
                                 // InTable anything else section:
                                 tb.error(self)
-                                if inTable {
-                                    _ = try tb.withFosterInserts(true) {
-                                        try tb.process(tempChar.data(bytes), .InBody)
-                                    }
-                                } else {
+                                _ = try tb.withFosterInserts(true) {
                                     try tb.process(tempChar.data(bytes), .InBody)
                                 }
                             } else {

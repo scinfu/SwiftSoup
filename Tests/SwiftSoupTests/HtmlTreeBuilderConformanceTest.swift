@@ -62,6 +62,37 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
             "<b><nobr>1</nobr><nobr></nobr></b><nobr><i></i></nobr><i><nobr>2</nobr><nobr></nobr></i><nobr>3</nobr>")
     }
 
+    func testStrayTextInTableIsFosterParented() throws {
+        let cases: [(html: String, body: String)] = [
+            ("<table>a<tr>b<td>c</td>d</tr>e</table>f",
+             "abde<table><tbody><tr><td>c</td></tr></tbody></table>f"),
+            ("<p>x</p><table> <tbody>a</tbody> </table>",
+             "<p>x</p>a<table> <tbody></tbody> </table>"),
+            ("<table>a<i>b</i>c</table>", "a<i>b</i>c<table></table>"),
+            ("<table><dt>a<dd>b</table>", "<dt>a</dt><dd>b</dd><table></table>"),
+        ]
+        for (html, expected) in cases {
+            let document = try SwiftSoup.parse(html)
+            document.outputSettings().prettyPrint(pretty: false)
+            XCTAssertEqual(try document.body()?.html(), expected, html)
+            // An edit rebuilds the output from the tree.
+            try document.body()?.addClass("k")
+            XCTAssertEqual(try document.body()?.html(), expected, html)
+            XCTAssertEqual(try document.select("table, tbody, tr").array().map { $0.ownText() }.joined(), "", html)
+
+            document.body()?.empty()
+            try document.body()?.append(html)
+            XCTAssertEqual(try document.body()?.html(), expected, html)
+        }
+    }
+
+    func testReconstructedFormattingKeepsFosteredElementInside() throws {
+        let document = try SwiftSoup.parse("<table><b><tr><i>x</i></table>")
+        document.outputSettings().prettyPrint(pretty: false)
+
+        XCTAssertEqual(try document.body()?.html(), "<b></b><b><i>x</i></b><table><tbody><tr></tr></tbody></table>")
+    }
+
     func testPlaintextClosesParagraphAndKeepsLiteralMarkup() throws {
         let document = try SwiftSoup.parse("<p>before<plaintext>after<b>literal</b>")
         let body = try XCTUnwrap(document.body())
