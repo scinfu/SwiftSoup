@@ -64,7 +64,8 @@ open class Document: Element {
     internal func resolvedHTMLBase(_ element: Element) -> [UInt8] {
         let fallback = _location.trim()
         guard let value = element.attrSlice(UTF8Arrays.href) else { return fallback }
-        let url = StringUtil.resolve(String(decoding: fallback, as: UTF8.self), relUrl: String(decoding: value, as: UTF8.self))
+        let href = StringUtil.strippingIgnoredURLCharacters(String(decoding: value, as: UTF8.self))
+        let url = StringUtil.resolve(String(decoding: fallback, as: UTF8.self), relUrl: href)
         guard let scheme = URL(string: url)?.scheme?.lowercased(),
               scheme != "data", scheme != "javascript" else { return fallback }
         return url.utf8Array

@@ -32,6 +32,36 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
         XCTAssertEqual(rule.parent()?.parent()?.tagName(), "p")
     }
 
+    func testButtonStartTagClosesOpenButton() throws {
+        let document = try SwiftSoup.parse("<form><button name=a>One<p><b>x<button name=b>Two</button>after</form>")
+        let form = try XCTUnwrap(document.select("form").first())
+        let buttons = try document.select("button").array()
+
+        XCTAssertEqual(try buttons.map { try $0.attr("name") }, ["a", "b"])
+        XCTAssertTrue(buttons[0].parent() === form)
+        XCTAssertEqual(try buttons.map { try $0.text() }, ["One x", "Two"])
+        XCTAssertEqual(buttons[1].parent()?.tagName(), "b")
+        XCTAssertEqual(try form.text(), "One xTwoafter")
+    }
+
+    func testButtonStartTagKeepsButtonOutsideScopeOpen() throws {
+        let document = try SwiftSoup.parse("<button>One<object><button>Two</button></object>three</button>")
+        let buttons = try document.select("button").array()
+
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertEqual(buttons[1].parent()?.tagName(), "object")
+        XCTAssertEqual(try buttons[0].text(), "OneTwothree")
+    }
+
+    func testNobrStartTagClosesOpenNobr() throws {
+        let document = try SwiftSoup.parse("<b><nobr>1<nobr></b><i><nobr>2<nobr></i>3")
+        document.outputSettings().prettyPrint(pretty: false)
+
+        XCTAssertEqual(
+            try document.body()?.html(),
+            "<b><nobr>1</nobr><nobr></nobr></b><nobr><i></i></nobr><i><nobr>2</nobr><nobr></nobr></i><nobr>3</nobr>")
+    }
+
     func testStrayTextInTableIsFosterParented() throws {
         let cases: [(html: String, body: String)] = [
             ("<table>a<tr>b<td>c</td>d</tr>e</table>f",
