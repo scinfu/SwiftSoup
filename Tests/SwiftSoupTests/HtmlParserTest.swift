@@ -609,6 +609,16 @@ class HtmlParserTest: XCTestCase {
 		XCTAssertEqual("<html><head><noscript>&lt;img src=\"foo\"&gt;</noscript></head><body><p>Hello</p></body></html>", try TextUtil.stripNewlines(doc.html()))
 	}
 
+	func testUnclosedNoscriptInHeadAtEOF() throws {
+		let doc = try SwiftSoup.parse("<html><head><noscript>Hello")
+		XCTAssertEqual("<html><head><noscript>Hello</noscript></head><body></body></html>", try TextUtil.stripNewlines(doc.html()))
+		XCTAssertNotNil(doc.body())
+		XCTAssertEqual("Hello", try doc.select("noscript").first()?.text())
+
+		let empty = try SwiftSoup.parse("<noscript>")
+		XCTAssertEqual("<html><head><noscript></noscript></head><body></body></html>", try TextUtil.stripNewlines(empty.html()))
+	}
+
 	func testAFlowContents() throws {
 		// html5 has <a> as either phrasing or block
 		let doc = try SwiftSoup.parse("<a>Hello <div>there</div> <span>now</span></a>")
