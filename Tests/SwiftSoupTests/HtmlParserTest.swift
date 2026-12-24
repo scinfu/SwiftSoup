@@ -531,6 +531,27 @@ class HtmlParserTest: XCTestCase {
 		// no body, no table. No crash!
 	}
 
+	func testFramesetReplacesBodyWhileFramesetOk() throws {
+		let doc = try SwiftSoup.parse("<div><frameset><frame src=foo></frameset>")
+		XCTAssertEqual("<html><head></head><frameset><frame src=\"foo\" /></frameset></html>", try TextUtil.stripNewlines(doc.html()))
+		XCTAssertEqual(0, try doc.select("body, div").size())
+	}
+
+	func testIgnoresFramesetAfterBodyContent() throws {
+		let doc = try SwiftSoup.parse("<p>One</p><frameset><frame src=foo></frameset>")
+		XCTAssertEqual("<p>One</p>", try TextUtil.stripNewlines(doc.body()!.html()))
+		XCTAssertEqual(0, try doc.select("frameset, frame").size())
+	}
+
+	func testConvertsImageToImg() throws {
+		// image to img, unless in a svg. old html cruft.
+		let doc = try SwiftSoup.parse("<body><image src=foo><svg><image /></svg></body>")
+		XCTAssertEqual("<img src=\"foo\" /><svg><image></image></svg>", try TextUtil.stripNewlines(doc.body()!.html()))
+		XCTAssertEqual("img", try doc.select("[src=foo]").first()?.tagName())
+		doc.outputSettings().prettyPrint(pretty: false)
+		XCTAssertEqual("<img src=\"foo\" />", try doc.select("img").first()?.outerHtml())
+	}
+
 	func testHandlesJavadocFont() throws {
 		let h = "<TD BGCOLOR=\"#EEEEFF\" CLASS=\"NavBarCell1\">    <A HREF=\"deprecated-list.html\"><FONT CLASS=\"NavBarFont1\"><B>Deprecated</B></FONT></A>&nbsp;</TD>"
 		let doc = try SwiftSoup.parse(h)

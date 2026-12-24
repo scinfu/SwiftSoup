@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* A `<frameset>` start tag in the body is handled like jsoup and the HTML spec again. It replaces the body when nothing before it rules out a frameset (`<div><frameset><frame>`), and is ignored after body content (`<p>One</p><frameset>`). It was inserted into the body as an ordinary element.
+* An `<image>` start tag outside of SVG becomes `<img>` again, like jsoup and the HTML spec. `<image src=foo>` was kept as an unknown `<image>` element, so `select("img")` did not find it.
 * A `<li>`, `<dd>` or `<dt>` start tag no longer adds an empty `<p>` when the previous item ends with an open paragraph. `<ul><li><p>a<li>b</ul>` was parsed with a stray `<p></p>` between the two items.
 * `absUrl`, the `abs:` prefix and `<base href>` ignore spaces and control characters around a URL, and tabs and newlines in it, like browsers and jsoup. `href=" page.html "` resolved to `.../%20page.html%20` and `href=" https://example.com/ "` to an empty string. The cleaner and its `URLWhitespaceMode` treat links as before, but a padded `<base href>` in the input now sets their base too.
 * Clear stale source ranges across additional HTML parser error-recovery paths when source tracking is enabled and `prettyPrint(false)`: fostered nodes edited via `outerHtmlUTF8()`, late `<head>` entries inserted in `AfterHead`, late `<body>` content and comments in `AfterBody`/`AfterAfterBody`, duplicate `<html>`/`<body>` attributes merged into open or completed elements, implicitly popped active formatting elements that would otherwise leak out of reused enclosing source, unclosed RCDATA breakout synthetic end tags (`<textarea>`/`<title>`), and foreign-content token tracking (`<svg>`/`<math>`).
