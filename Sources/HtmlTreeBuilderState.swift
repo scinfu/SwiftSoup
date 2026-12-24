@@ -885,6 +885,15 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     }
                 case .plaintext:
                     try insertPlaintext()
+                case .button:
+                    if try tb.inScope(UTF8Arrays.button) {
+                        // a new button closes the one that is still open
+                        tb.error(self)
+                        try tb.processEndTag(UTF8Arrays.button)
+                    }
+                    try reconstructFormattingIfNeeded()
+                    try tb.insert(startTag)
+                    tb.framesetOk(false)
                 case .option, .optgroup:
                     if let currentTagId, currentTagId == .option {
                         try tb.processEndTag(UTF8Arrays.option)
@@ -1015,6 +1024,15 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try HtmlTreeBuilderState.handleRawtext(startTag, tb)
                         } else if Constants.Formatters.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
+                            let el: Element = try tb.insert(startTag)
+                            try tb.pushActiveFormattingElements(el)
+                        } else if equalsSlice(UTF8Arrays.nobr, nameSlice) {
+                            try tb.reconstructFormattingElements()
+                            if try tb.inScope(UTF8Arrays.nobr) {
+                                tb.error(self)
+                                try tb.processEndTag(UTF8Arrays.nobr)
+                                try tb.reconstructFormattingElements()
+                            }
                             let el: Element = try tb.insert(startTag)
                             try tb.pushActiveFormattingElements(el)
                         } else if equalsSlice(UTF8Arrays.hr, nameSlice) {
