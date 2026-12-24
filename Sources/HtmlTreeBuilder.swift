@@ -44,6 +44,7 @@ class HtmlTreeBuilder: TreeBuilder {
         static let table = ParsingStrings(["table"])
         static let tableBody = ParsingStrings(["tbody", "tfoot", "thead"])
         static let tableRow = ParsingStrings(["tr"])
+        static let fosterTargets = ParsingStrings(["table", "tbody", "tfoot", "thead", "tr"])
     }
     
     var templateModes: [HtmlTreeBuilderState] = []
@@ -542,7 +543,7 @@ class HtmlTreeBuilder: TreeBuilder {
         let currentTag = current?._tag
         let currentTagId = currentTag?.tagId ?? .none
         let isScriptOrStyle = current?.namespace() == .html && (currentTagId == .script || currentTagId == .style)
-        let fosterInserts = isFosterInserts()
+        let fosterInserts = shouldFosterInsert(into: current)
         if isBulkBuilding,
            !tracksSourceRanges,
            !fosterInserts,
@@ -670,8 +671,10 @@ class HtmlTreeBuilder: TreeBuilder {
             node.setSiblingIndex(current.childNodes.count - 1)
         } else if fragmentParsing, !fosterInserts, let current, node._parentNode == nil && node._detachedParentNode == nil {
             appendFragmentNode(node, to: current)
+        } else if fosterInserts {
+            try insertInFosterParent(node)
         } else {
-            try current?.appendChild(node) // doesn't use insertNode, because we don't foster these; and will always have a stack.
+            try current?.appendChild(node) // will always have a stack.
         }
     }
 
@@ -681,7 +684,7 @@ class HtmlTreeBuilder: TreeBuilder {
         // if the stack hasn't been set up yet, elements (doctype, comments) go into the doc
         if stack.isEmpty {
             try doc.appendChild(node)
-        } else if (isFosterInserts()) {
+        } else if shouldFosterInsert(into: currentElement()) {
             try insertInFosterParent(node)
         } else if let current = currentElement() {
             if tracksSourceRanges, hasCompletedOpenElement {
@@ -1698,6 +1701,13 @@ class HtmlTreeBuilder: TreeBuilder {
     @inlinable
     func isFosterInserts() -> Bool {
         return fosterInserts
+    }
+    
+    /// Only nodes that would land directly in a table, its sections or a row are
+    /// fostered. Inside an already fostered element they are inserted as usual.
+    func shouldFosterInsert(into target: Element?) -> Bool {
+        guard fosterInserts, let target, target.namespace() == .html else { return false }
+        return StackContexts.fosterTargets.contains(target.nodeNameUTF8())
     }
     
     func withFosterInserts<T>(_ fosterInserts: Bool, _ operation: () throws -> T) rethrows -> T {
