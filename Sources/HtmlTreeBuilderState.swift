@@ -850,6 +850,26 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             }
                         }
                     }
+                case .frameset:
+                    tb.error(self)
+                    let stack = tb.getStack()
+                    // Ignored in the fragment case, or once body content makes a frameset invalid.
+                    guard stack.count > 1, stack[1].nodeNameUTF8() == UTF8Arrays.body, tb.framesetOk() else {
+                        return false
+                    }
+                    let body = stack[1]
+                    if tb.tracksSourceRanges {
+                        tb.clearSourceRanges(fromElement: stack[0])
+                        tb.markStructuralChange(stack[0])
+                    }
+                    if body.parent() != nil {
+                        try body.remove()
+                    }
+                    while tb.getStack().count > 1 {
+                        tb.pop()
+                    }
+                    try tb.insert(startTag)
+                    tb.transition(.InFrameset)
                 case .input:
                     try reconstructFormattingIfNeeded()
                     let el: Element = try tb.insertEmpty(startTag)
@@ -1022,6 +1042,14 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try reconstructFormattingIfNeeded()
                             tb.framesetOk(false)
                             try HtmlTreeBuilderState.handleRawtext(startTag, tb)
+                        } else if equalsSlice(UTF8Arrays.image, nameSlice) {
+                            if tb.getFromStack(UTF8Arrays.svg) == nil {
+                                // change <image> to <img>, unless in svg. The source spells
+                                // the old name, so the img must not print from it.
+                                startTag.sourceRange = nil
+                                return try tb.process(startTag.name(UTF8Arrays.img))
+                            }
+                            try tb.insert(startTag)
                         } else if Constants.Formatters.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
                             let el: Element = try tb.insert(startTag)
