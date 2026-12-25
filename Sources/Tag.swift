@@ -107,6 +107,9 @@ open class Tag: Hashable, @unchecked Sendable {
     private static let tagSub = knownTags[UTF8Arrays.sub]!
     private static let tagSup = knownTags[UTF8Arrays.sup]!
     private static let tagCode = knownTags[UTF8Arrays.code]!
+    private static let tagDel = knownTags["del".utf8Array]!
+    private static let tagIns = knownTags["ins".utf8Array]!
+    private static let tagS = knownTags["s".utf8Array]!
 
     
     #if DEBUG
@@ -346,6 +349,11 @@ open class Tag: Hashable, @unchecked Sendable {
     @inline(__always)
     internal static func isScriptOrStyle(_ tag: Tag) -> Bool {
         return tag === tagScript || tag === tagStyle
+    }
+
+    @inline(__always)
+    internal static func isDelInsOrS(_ tag: Tag) -> Bool {
+        return tag === tagDel || tag === tagIns || tag === tagS
     }
 
 

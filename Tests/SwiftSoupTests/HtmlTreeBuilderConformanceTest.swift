@@ -41,7 +41,7 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
         XCTAssertTrue(buttons[0].parent() === form)
         XCTAssertEqual(try buttons.map { try $0.text() }, ["One x", "Two"])
         XCTAssertEqual(buttons[1].parent()?.tagName(), "b")
-        XCTAssertEqual(try form.text(), "One xTwoafter")
+        XCTAssertEqual(try form.text(), "One x Twoafter")
     }
 
     func testButtonStartTagKeepsButtonOutsideScopeOpen() throws {

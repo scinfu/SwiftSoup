@@ -2124,11 +2124,16 @@ open class Element: Node {
 
     @inline(__always)
     private func collectTextFastTrimmed(_ accum: StringBuilder) {
-        var stack: ContiguousArray<(Node, Bool)> = []
+        // The last flag asks for a space before the node because it follows a block element.
+        var stack: ContiguousArray<(Node, Bool, Bool)> = []
         stack.reserveCapacity(childNodes.count + 1)
-        stack.append((self, Element.preserveWhitespace(parent())))
+        stack.append((self, Element.preserveWhitespace(parent()), false))
         var lastWasWhite = false
-        while let (node, inheritedWhitespace) = stack.popLast() {
+        while let (node, inheritedWhitespace, followsBlock) = stack.popLast() {
+            if followsBlock && !accum.isEmpty && !lastWasWhite {
+                accum.append(UTF8Arrays.whitespace)
+                lastWasWhite = true
+            }
             var preservesWhitespace = inheritedWhitespace
             if let textNode = node as? TextNode {
                 Element.appendNormalisedTextTracking(
@@ -2139,6 +2144,7 @@ open class Element: Node {
                 )
                 continue
             }
+            var separatesAfter = false
             if let element = node as? Element {
                 let elementType = type(of: element)
                 if elementType == Element.self || elementType == Document.self || elementType == FormElement.self {
@@ -2147,8 +2153,13 @@ open class Element: Node {
                     // Custom parent views may differ from the traversal's structural parent.
                     preservesWhitespace = Element.preserveWhitespace(element)
                 }
+                let isBlock = element.isBlock()
+                if isBlock {
+                    // `del`, `ins`, and `s` sit in Tag.blockTags but occur inside words (#106).
+                    separatesAfter = !Tag.isDelInsOrS(element._tag)
+                }
                 if !accum.isEmpty &&
-                    (element.isBlock() || Tag.isBr(element._tag)) &&
+                    (isBlock || Tag.isBr(element._tag)) &&
                     !lastWasWhite {
                     accum.append(UTF8Arrays.whitespace)
                     lastWasWhite = true
@@ -2156,9 +2167,12 @@ open class Element: Node {
             }
             let children = node.childNodes
             if !children.isEmpty {
+                if separatesAfter && !stack.isEmpty {
+                    stack[stack.count - 1].2 = true
+                }
                 var i = children.count - 1
                 while i >= 0 {
-                    stack.append((children[i], preservesWhitespace))
+                    stack.append((children[i], preservesWhitespace, false))
                     i -= 1
                 }
             }
