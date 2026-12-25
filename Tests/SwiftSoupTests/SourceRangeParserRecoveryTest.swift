@@ -148,4 +148,22 @@ final class SourceRangeParserRecoveryTest: XCTestCase {
             _ = try XCTUnwrap(d.select("p").first()).text("edited")
         }
     }
+
+    func testInBodyFramesetAndImageInvalidateEnclosingSourceRanges() throws {
+        for (html, forbidden) in [
+            ("<div><image src=foo></div>", "<image"),
+            ("<div><p>One</p><frameset><frame src=foo></frameset></div>", "<frameset"),
+            ("<html><head></head><div><frameset><frame src=foo></frameset></html>", "<div")
+        ] {
+            try assertSourceTrackedRoundTrip(html)
+            try assertSourceTrackedRoundTrip(html) { d in
+                _ = try XCTUnwrap(d.select("html").first()).attr("lang", "en")
+            }
+
+            let tracked = try SwiftSoup.parse(html)
+            tracked.outputSettings().prettyPrint(pretty: false)
+            XCTAssertFalse(try tracked.outerHtml().contains(forbidden), html)
+            XCTAssertFalse(String(decoding: try tracked.outerHtmlUTF8(), as: UTF8.self).contains(forbidden), html)
+        }
+    }
 }
