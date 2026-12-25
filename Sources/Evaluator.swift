@@ -543,7 +543,7 @@ open class Evaluator: @unchecked Sendable {
             if let slice = element.attrSlice(keyBytes) {
                 let needsTrim = (slice.first?.isWhitespace ?? false) || (slice.last?.isWhitespace ?? false)
                 let candidate = needsTrim ? slice.trim() : slice
-                return StringUtil.equalsIgnoreCase(valueBytes, candidate)
+                return valueMatches(candidate)
             }
             if !Element.isAbsAttributeKey(keyBytes) {
                 return false
@@ -552,7 +552,15 @@ open class Evaluator: @unchecked Sendable {
             if bytes.isEmpty { return false }
             let needsTrim = (bytes.first?.isWhitespace ?? false) || (bytes.last?.isWhitespace ?? false)
             let candidate = needsTrim ? bytes.trim() : bytes
-            return valueBytes.equalsIgnoreCase(string: candidate)
+            return valueMatches(ByteSlice.fromArray(candidate))
+        }
+
+        @inline(__always)
+        private func valueMatches(_ candidate: ByteSlice) -> Bool {
+            if StringUtil.isAscii(candidate) {
+                return StringUtil.equalsIgnoreCase(valueBytes, candidate)
+            }
+            return StringUtil.lowercasedAttributeValue(candidate) == ByteSlice.fromArray(valueBytes)
         }
 
         open override func matches(_ root: Element, _ element: Element)throws->Bool {
