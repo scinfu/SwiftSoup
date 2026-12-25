@@ -21,6 +21,26 @@ final class AttributeSelectorOperandTest: XCTestCase {
         XCTAssertTrue(try hit.getElementsByAttributeValueNot("title", "red").isEmpty())
     }
 
+    func testValuesOutsideAsciiIgnoreCase() throws {
+        // `title` and `data-name` use the two kinds of attribute value indexes.
+        for key in ["title", "data-name"] {
+            for value in ["Привет", "ПРИВЕТ", "Ödlan", "Ελλάδα", "Été à Paris", "日本"] {
+                let doc = try SwiftSoup.parse("<main><p id=hit \(key)='\(value)'><p id=other \(key)='Öther'><p id=missing></main>")
+                for operand in [value, value.lowercased(), value.uppercased()] {
+                    for query in ["[\(key)='\(operand)']", "p[\(key)='\(operand)']", "main > p[\(key)='\(operand)']",
+                                  "p[id][\(key)='\(operand)']"] {
+                        XCTAssertEqual(try doc.select(query).array().map { $0.id() }, ["hit"], query)
+                        let evaluator = try QueryParser.parse(query)
+                        let scanned = try doc.getAllElements().array().filter { try evaluator.matches(doc, $0) }
+                        XCTAssertEqual(scanned.map { $0.id() }, ["hit"], query)
+                    }
+                    XCTAssertEqual(try doc.select("p[\(key)!='\(operand)']").array().map { $0.id() }, ["other", "missing"], operand)
+                    XCTAssertEqual(try doc.getElementsByAttributeValue(key, operand).array().map { $0.id() }, ["hit"], operand)
+                }
+            }
+        }
+    }
+
     func testLiteralQuoteInDirectAttributeComparison() throws {
         let doc = try SwiftSoup.parse("<p title=\"'\">")
         let p = try XCTUnwrap(doc.select("p").first())

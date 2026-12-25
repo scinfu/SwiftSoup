@@ -435,7 +435,7 @@ open class Attribute {
         if let cached = lowerTrimmedValueSliceCache {
             return cached
         }
-        let lowered = valueSliceMaterialized().trim().lowercased()
+        let lowered = StringUtil.lowercasedAttributeValue(valueSliceMaterialized().trim())
         lowerTrimmedValueSliceCache = lowered
         return lowered
     }

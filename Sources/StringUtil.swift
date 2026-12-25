@@ -41,6 +41,17 @@ open class StringUtil {
         return true
     }
 
+    /// Lowercases an attribute value for case-insensitive comparison. This has to give the same
+    /// result for the value in the document and for the operand of a selector, so letters
+    /// outside ASCII are lowercased as well.
+    static func lowercasedAttributeValue(_ value: ByteSlice) -> ByteSlice {
+        if isAscii(value) {
+            return value.lowercased()
+        }
+        let lowered = value.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }.lowercased()
+        return ByteSlice.fromArray(lowered.utf8Array)
+    }
+
     @inline(__always)
     static func hasPrefixIgnoreCaseAscii(_ bytes: [UInt8], _ prefix: [UInt8]) -> Bool {
         if prefix.count > bytes.count { return false }

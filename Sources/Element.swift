@@ -1826,7 +1826,7 @@ open class Element: Node {
                 rebuildQueryIndexesForHotAttributes()
                 isAttributeValueQueryIndexDirty = false
             }
-            let normalizedValue = ByteSlice.fromArray(value.utf8Array).trim().lowercased()
+            let normalizedValue = StringUtil.lowercasedAttributeValue(ByteSlice.fromArray(value.utf8Array).trim())
             let results = normalizedAttributeValueIndex?[normalizedKey]?[normalizedValue]?.compactMap { $0.value } ?? []
             return Elements(results)
         }
@@ -3481,7 +3481,7 @@ internal extension Element {
                 for weakEl in candidates {
                     guard let element = weakEl.value, let attrs = element.attributes else { continue }
                     if let rawValue = try? attrs.getIgnoreCaseSlice(key: keyBytes) {
-                        let normalizedValue = rawValue.trim().lowercased()
+                        let normalizedValue = StringUtil.lowercasedAttributeValue(rawValue.trim())
                         valueMap[normalizedValue, default: []].append(Weak(element))
                     }
                 }
@@ -3490,7 +3490,7 @@ internal extension Element {
             traverseElementsDepthFirst { element in
                 guard let attrs = element.attributes, attrs.hasKeyIgnoreCase(key: keyBytes) else { return }
                 if let rawValue = try? attrs.getIgnoreCaseSlice(key: keyBytes) {
-                    let normalizedValue = rawValue.trim().lowercased()
+                    let normalizedValue = StringUtil.lowercasedAttributeValue(rawValue.trim())
                     valueMap[normalizedValue, default: []].append(Weak(element))
                 }
             }
