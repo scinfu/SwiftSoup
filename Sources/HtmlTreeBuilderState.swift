@@ -406,6 +406,13 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
             } else if (t.isStartTag() && TagSets.headNoscript.containsCaseInsensitive(t.asStartTag())) || t.isEndTag() {
                 tb.error(self)
                 return false
+            } else if t.isEOF() {
+                // An unclosed noscript ends with the head, as the spec says. Inserting
+                // the token as text would add the name "EOF" and leave no body.
+                tb.error(self)
+                tb.pop()
+                tb.transition(.InHead)
+                return try tb.process(t)
             } else {
                 return try anythingElse(t, tb)
             }
