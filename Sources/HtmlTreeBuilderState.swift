@@ -726,6 +726,39 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     }
                     try tb.insert(startTag)
                 }
+                func handleFramesetStart() throws -> Bool {
+                    tb.error(self)
+                    let stack = tb.getStack()
+                    // Ignored in the fragment case, or once body content makes a frameset invalid.
+                    guard stack.count > 1,
+                          stack[1].namespace() == .html,
+                          stack[1]._tag.tagId == .body,
+                          tb.framesetOk() else {
+                        if tb.tracksSourceRanges {
+                            // Clear ranges on open ancestors so closing tags cannot
+                            // re-complete them over the dropped <frameset> source.
+                            tb.clearSourceRanges(from: 0)
+                            if let root = stack.first {
+                                tb.markStructuralChange(root)
+                            }
+                        }
+                        return false
+                    }
+                    let body = stack[1]
+                    if tb.tracksSourceRanges {
+                        tb.clearSourceRanges(fromElement: stack[0])
+                        tb.markStructuralChange(stack[0])
+                    }
+                    if body.parent() != nil {
+                        try body.remove()
+                    }
+                    while tb.getStack().count > 1 {
+                        tb.pop()
+                    }
+                    try tb.insert(startTag)
+                    tb.transition(.InFrameset)
+                    return true
+                }
                 switch startTag.tagId {
                 case .a:
                     if (tb.getActiveFormattingElement(UTF8Arrays.a) != nil) {
@@ -857,6 +890,8 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             }
                         }
                     }
+                case .frameset:
+                    return try handleFramesetStart()
                 case .input:
                     try reconstructFormattingIfNeeded()
                     let el: Element = try tb.insertEmpty(startTag)
@@ -1029,6 +1064,25 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try reconstructFormattingIfNeeded()
                             tb.framesetOk(false)
                             try HtmlTreeBuilderState.handleRawtext(startTag, tb)
+                        } else if equalsSlice(UTF8Arrays.image, nameSlice) {
+                            // Per the HTML spec, <image> in InBody is always converted to <img> and reprocessed.
+                            // Foreign SVG <image> elements are handled in ForeignContent and never enter InBody,
+                            // while HTML integration points inside SVG (e.g. <foreignObject>) must convert to <img>.
+                            tb.error(self)
+                            startTag.sourceRange = nil
+                            if tb.tracksSourceRanges {
+                                // Clear ranges on open ancestors so closing tags cannot
+                                // re-complete them over the original <image> source spelling.
+                                tb.clearSourceRanges(from: 0)
+                                if let root = tb.getStack().first {
+                                    tb.markStructuralChange(root)
+                                }
+                            }
+                            _ = startTag.name(UTF8Arrays.img)
+                            startTag.tagId = .img
+                            return try tb.process(startTag)
+                        } else if equalsSlice(UTF8Arrays.frameset, nameSlice) {
+                            return try handleFramesetStart()
                         } else if Constants.Formatters.contains(nameSlice) {
                             try reconstructFormattingIfNeeded()
                             let el: Element = try tb.insert(startTag)

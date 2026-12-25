@@ -251,4 +251,86 @@ final class HtmlTreeBuilderConformanceTest: XCTestCase {
 
         XCTAssertEqual(try target.text(trimAndNormaliseWhitespace: false), "\nfirst")
     }
+
+    func testFramesetReplacesBodyWhileFramesetOk() throws {
+        for (pretty, expected) in [
+            (true, "<html><head></head><frameset><frame src=\"foo\" /></frameset></html>"),
+            (false, "<html><head></head><frameset><frame src=foo></frameset></html>")
+        ] {
+            let doc = try SwiftSoup.parse("<div><frameset><frame src=foo></frameset>")
+            doc.outputSettings().prettyPrint(pretty: pretty)
+            XCTAssertEqual(expected, TextUtil.stripNewlines(try doc.html()))
+            XCTAssertEqual(0, try doc.select("body, div").size())
+        }
+
+        let preserved = try Parser.htmlParser().settings(.preserveCase)
+            .parseInput("<DIV><FRAMESET><FRAME src=foo></FRAMESET>", "")
+        preserved.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<html><head></head><frameset><frame src=foo></frameset></html>", try preserved.html().lowercased())
+        XCTAssertEqual(0, try preserved.select("body, div").size())
+
+        let explicitHtml = try SwiftSoup.parse("<html><head></head><div><frameset><frame src=foo></frameset></html>")
+        explicitHtml.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<html><head></head><frameset><frame src=foo></frameset></html>", try explicitHtml.outerHtml())
+        XCTAssertEqual(0, try explicitHtml.select("body, div").size())
+    }
+
+    func testIgnoresFramesetAfterBodyContentAndInFragments() throws {
+        let afterParagraph = try SwiftSoup.parse("<p>One</p><frameset><frame src=foo></frameset>")
+        XCTAssertEqual("<p>One</p>", TextUtil.stripNewlines(try XCTUnwrap(afterParagraph.body()).html()))
+        XCTAssertEqual(0, try afterParagraph.select("frameset, frame").size())
+
+        for pretty in [true, false] {
+            let doc = try SwiftSoup.parse("<div><p>One</p><frameset><frame src=foo></frameset></div>")
+            doc.outputSettings().prettyPrint(pretty: pretty)
+            let div = try XCTUnwrap(doc.select("div").first())
+            XCTAssertEqual("<div><p>One</p></div>", try TextUtil.stripNewlines(div.outerHtml()))
+            XCTAssertEqual(0, try doc.select("frameset, frame").size())
+        }
+
+        let explicitBody = try SwiftSoup.parse("<html><head></head><body><frameset><frame src=foo></frameset></body></html>")
+        explicitBody.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<body></body>", try XCTUnwrap(explicitBody.body()).outerHtml())
+        XCTAssertEqual(0, try explicitBody.select("frameset, frame").size())
+
+        let fragment = try SwiftSoup.parseBodyFragment("<div><frameset><frame src=foo></frameset></div>", "")
+        XCTAssertEqual(0, try fragment.select("frameset, frame").size())
+        XCTAssertEqual(1, try fragment.select("div").size())
+    }
+
+    func testConvertsImageToImgInBodyAndSvgIntegrationPoints() throws {
+        let doc = try SwiftSoup.parse("<body><image src=foo><svg><image /></svg></body>")
+        XCTAssertEqual("<img src=\"foo\" /><svg><image></image></svg>", TextUtil.stripNewlines(try XCTUnwrap(doc.body()).html()))
+        XCTAssertEqual("img", try doc.select("[src=foo]").first()?.tagName())
+        doc.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<img src=\"foo\" />", try doc.select("img").first()?.outerHtml())
+
+        let inDiv = try SwiftSoup.parse("<div><image src=foo></div>")
+        inDiv.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<div><img src=\"foo\" /></div>", try XCTUnwrap(inDiv.select("div").first()).outerHtml())
+
+        let explicitBody = try SwiftSoup.parse("<html><head></head><body><image src=foo></body></html>")
+        explicitBody.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<img src=\"foo\" />", try XCTUnwrap(explicitBody.body()).html())
+        XCTAssertEqual("<html><head></head><body><img src=\"foo\" /></body></html>", try explicitBody.outerHtml())
+
+        for integrationTag in ["foreignObject", "desc"] {
+            let svgDoc = try SwiftSoup.parse("<svg><\(integrationTag)><image src=foo>after</\(integrationTag)></svg>")
+            svgDoc.outputSettings().prettyPrint(pretty: false)
+            let img = try XCTUnwrap(svgDoc.select("img").first(), integrationTag)
+            XCTAssertEqual("foo", try img.attr("src"), integrationTag)
+            XCTAssertEqual(integrationTag.lowercased(), img.parent()?.tagName().lowercased(), integrationTag)
+            XCTAssertEqual(0, try svgDoc.select("image").size(), integrationTag)
+            XCTAssertEqual("after", (img.nextSibling() as? TextNode)?.getWholeText(), integrationTag)
+        }
+
+        let inTable = try SwiftSoup.parse("<table><image src=foo></table>")
+        inTable.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<img src=\"foo\" /><table></table>", try XCTUnwrap(inTable.body()).html())
+
+        let disablesFrameset = try SwiftSoup.parse("<image src=foo><frameset><frame src=bar></frameset>")
+        disablesFrameset.outputSettings().prettyPrint(pretty: false)
+        XCTAssertEqual("<img src=\"foo\" />", try XCTUnwrap(disablesFrameset.body()).html())
+        XCTAssertEqual(0, try disablesFrameset.select("frameset, frame").size())
+    }
 }

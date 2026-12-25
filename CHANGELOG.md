@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* A `<frameset>` start tag in the body is handled like jsoup and the HTML spec again: it replaces the body when `frameset-ok` is true outside fragment parsing, and is ignored otherwise (without leaking dropped source markup when `prettyPrint(false)` is used).
+* An `<image>` start tag in `InBody` (including inside SVG HTML integration points like `<foreignObject>` and `<desc>`) is converted to `<img>` and reprocessed with a parse error, invalidating enclosing source ranges so `prettyPrint(false)` emits `<img>`. Foreign SVG `<image>` elements continue to be handled in foreign content.
 * `[attr=value]` finds values with uppercase letters outside ASCII, like jsoup. The operand of the selector was lowercased with Unicode rules but the attribute with ASCII rules only, so `[title=Привет]` or `[title=Ödlan]` matched nothing, not even an identical value, and `[title!=Привет]` matched everything. `getElementsByAttributeValue` ignores the case of these letters now too.
 * An unclosed `<noscript>` in the head no longer ends with the text `EOF`, and the document gets its `<body>`. `<head><noscript>Hello` was parsed as `<noscript>HelloEOF</noscript>` with no body, so `body()` returned nil. At the end of the input the noscript now closes and the parser goes on in the head, as the HTML spec says.
 * A `<li>`, `<dd>` or `<dt>` start tag no longer adds an empty `<p>` when the previous item ends with an open paragraph. `<ul><li><p>a<li>b</ul>` was parsed with a stray `<p></p>` between the two items.
