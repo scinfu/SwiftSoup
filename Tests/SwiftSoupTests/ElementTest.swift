@@ -73,6 +73,46 @@ class ElementTest: XCTestCase {
         XCTAssertEqual("Hello There. Here is some text.", text)
     }
 
+    func testTextSeparatesBlockElementFromFollowingContent() throws {
+        let cases: [(String, String)] = [
+            ("<div><p>Hello</p>World</div>", "Hello World"),
+            ("<div><h2>Title</h2><span>Subtitle</span></div>", "Title Subtitle"),
+            ("<div><div><p>a</p></div>b</div>", "a b"),
+            ("<div><p></p>World</div>", "World"),
+            ("<div><p>   </p>World</div>", "World"),
+            ("<div><p>a </p>b</div>", "a b"),
+            ("<div><p>a</p> b</div>", "a b"),
+            ("<div><p>a</p><!-- comment --></div>", "a"),
+            ("<div><p>a</p><script>x</script></div>", "a"),
+            ("<div><p>a</p>   </div>", "a"),
+            ("<div><p>Hello</p><!-- comment -->World</div>", "Hello World"),
+            ("<div><span><p>a</p></span>b</div>", "a b"),
+            ("<div><pre>a  b</pre>c</div>", "a  b c"),
+            ("<div><p>Hello</p><br>World</div>", "Hello World"),
+            ("<table><tr><td><p>A</p>B</td><td>C</td></tr></table>D", "A B C D"),
+            ("<div><ul><li>one</li><li>two</li></ul>three</div>", "one two three"),
+            ("<div><p>Hello </p><p>日本語</p>世界</div>", "Hello 日本語 世界"),
+            ("<div><span>Hello</span>World</div>", "HelloWorld"),
+            ("<p><s>un</s>done</p>", "undone"),
+            ("<p><ins>Hello</ins>, world</p>", "Hello, world"),
+            ("<p>Price <del>$10</del>, now $8</p>", "Price $10, now $8"),
+        ]
+        for (html, expected) in cases {
+            XCTAssertEqual(expected, try SwiftSoup.parse(html).text(), "html: \(html)")
+        }
+
+        let doc = try SwiftSoup.parse("<div id=a><p>Hello</p>World</div><div id=b><span><p>Café</p></span>Welt</div>")
+        XCTAssertEqual(Array("Hello World Café Welt".utf8), try doc.textUTF8())
+        XCTAssertEqual("Hello World Café Welt", try doc.select("div").text())
+        XCTAssertEqual(1, try doc.select("div:contains(Hello World)").size())
+        XCTAssertEqual(1, try doc.select("div:contains(café welt)").size())
+        XCTAssertEqual(1, try doc.select("div:matches(^Hello World$)").size())
+
+        let ownDoc = try SwiftSoup.parse("<div id=own>a<p>x</p>b</div><div id=empty><p></p></div>")
+        XCTAssertEqual("ab", try ownDoc.getElementById("own")!.ownText())
+        XCTAssertFalse(try ownDoc.getElementById("empty")!.hasText())
+    }
+
     func testNormalisesNBSPText() {
         let h = "<p>a\u{00a0}b\tc</p><p>d</p>"
         let doc: Document = try! SwiftSoup.parse(h)
@@ -998,7 +1038,7 @@ class ElementTest: XCTestCase {
         let p = try doc.select("p").first()!
         try p.before("<span>Zero</span>")
         try p.after("<span>Two</span>")
-        XCTAssertEqual("Zero OneTwo", try doc.text())
+        XCTAssertEqual("Zero One Two", try doc.text())
     }
     
     func testTextCacheInvalidatesOnReplaceChild() throws {
