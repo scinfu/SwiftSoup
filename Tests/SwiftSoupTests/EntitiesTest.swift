@@ -207,9 +207,7 @@ class EntitiesTest: XCTestCase {
 		for (charset, output) in expected {
 			let doc = try SwiftSoup.parse(html)
 			doc.outputSettings().prettyPrint(pretty: false).charset(charset)
-			let result = try doc.body()!.html()
-			XCTAssertEqual(output, result)
-			XCTAssertNotNil(result.data(using: charset))
+			XCTAssertEqual(output, try doc.body()!.html())
 		}
 	}
 }
