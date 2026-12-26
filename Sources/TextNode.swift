@@ -333,7 +333,7 @@ open class TextNode: Node {
             let slice = wholeTextSlice()
             if !slice.isEmpty {
                 let encoder = out.encoder()
-                if encoder == .ascii {
+                if encoder != .utf8 {
                     for b in slice {
                         if b >= Entities.asciiUpperLimitByte {
                             Entities.escape(accum, slice, out, false, false, false)

@@ -249,7 +249,7 @@ open class Attribute {
         }
         let escapeLt = out.escapesLtInAttributes
         let encoder = out.encoder()
-        let encoderIsAscii = encoder == .ascii
+        let encoderIsUTF8 = encoder == .utf8
         var needsEscape = false
         value.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return }
@@ -257,7 +257,7 @@ open class Attribute {
             var i = 0
             while i < len {
                 let b = base[i]
-                if encoderIsAscii && b >= Entities.asciiUpperLimitByte {
+                if !encoderIsUTF8 && b >= Entities.asciiUpperLimitByte {
                     needsEscape = true
                     return
                 }
@@ -291,7 +291,7 @@ open class Attribute {
         }
         let escapeLt = out.escapesLtInAttributes
         let encoder = out.encoder()
-        let encoderIsAscii = encoder == .ascii
+        let encoderIsUTF8 = encoder == .utf8
         var needsEscape = false
         value.withUnsafeBytes { buf in
             guard let base = buf.baseAddress else { return }
@@ -299,7 +299,7 @@ open class Attribute {
             var i = 0
             while i < len {
                 let b = base[i]
-                if encoderIsAscii && b >= Entities.asciiUpperLimitByte {
+                if !encoderIsUTF8 && b >= Entities.asciiUpperLimitByte {
                     needsEscape = true
                     return
                 }
