@@ -196,4 +196,18 @@ class EntitiesTest: XCTestCase {
 		let text = "a\u{A0}b\u{A0}c"
 		XCTAssertEqual("a&nbsp;b&nbsp;c", Entities.escape(text))
 	}
+
+	func testEscapesCharactersMissingFromCharset() throws {
+		let html = "<p title=\"é€\">é€ Привет 😀</p>"
+		let expected: [(String.Encoding, String)] = [
+			(.isoLatin1, "<p title=\"é&#x20ac;\">é&#x20ac; &#x41f;&#x440;&#x438;&#x432;&#x435;&#x442; &#x1f600;</p>"),
+			(.windowsCP1252, "<p title=\"é€\">é€ &#x41f;&#x440;&#x438;&#x432;&#x435;&#x442; &#x1f600;</p>"),
+			(.windowsCP1251, "<p title=\"&eacute;€\">&eacute;€ Привет &#x1f600;</p>"),
+		]
+		for (charset, output) in expected {
+			let doc = try SwiftSoup.parse(html)
+			doc.outputSettings().prettyPrint(pretty: false).charset(charset)
+			XCTAssertEqual(output, try doc.body()!.html())
+		}
+	}
 }
