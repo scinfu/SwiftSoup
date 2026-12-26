@@ -189,7 +189,7 @@ import Foundation
      
      - seealso: ``basic()``, ``basicWithImages()``, ``simpleText()``, ``relaxed()``
      */
-    init() {
+    public init() {
         tagNames = Set<TagName>()
         attributes = Dictionary<TagName, Set<AttributeKey>>()
         cssProperties = Dictionary<TagName, Set<CSSPropertyName>>()
