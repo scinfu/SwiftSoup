@@ -698,7 +698,13 @@ open class Document: Element {
             let syntax: OutputSettings.Syntax = outputSettings().syntax()
 
             if (syntax == OutputSettings.Syntax.html) {
-                let metaCharset: Element? = try select("meta[charset]").first()
+                func isDocumentMetadata(_ element: Element) -> Bool {
+                    element.namespace() == .html && !element.parents().array().contains {
+                        $0.namespace() == .html && $0.tagNameNormal() == "template"
+                    }
+                }
+
+                let metaCharset = try select("meta[charset]").array().first(where: isDocumentMetadata)
 
                 if (metaCharset != nil) {
                     try metaCharset?.attr("charset", charset().displayName())
@@ -711,8 +717,9 @@ open class Document: Element {
                 }
 
                 // Remove obsolete elements
-				let s = try select("meta[name=charset]")
-				try s.remove()
+                for element in try select("meta[name=charset]").array().filter(isDocumentMetadata) {
+                    try element.remove()
+                }
 
             } else if (syntax == OutputSettings.Syntax.xml) {
                 let node = getChildNodes().first

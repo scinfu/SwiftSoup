@@ -275,6 +275,19 @@ class DocumentTest: XCTestCase {
 		try XCTAssertEqual(htmlCharsetUTF8, docNoCharset.outerHtml())
 	}
 
+	func testMetaCharsetUpdateSkipsTemplateContents() throws {
+		let doc = try SwiftSoup.parse(
+			"<head><template><meta charset=windows-1252><meta name=charset content=keep></template></head>"
+		)
+
+		try doc.charset(.utf8)
+
+		XCTAssertEqual(try doc.select("head > meta[charset]").first()?.attr("charset"),
+					   String.Encoding.utf8.displayName())
+		XCTAssertEqual(try doc.select("template meta[charset]").first()?.attr("charset"), "windows-1252")
+		XCTAssertEqual(try doc.select("template meta[name=charset]").first()?.attr("content"), "keep")
+	}
+
 	func testMetaCharsetUpdateDisabled() throws {
 		let docDisabled: Document = Document.createShell("")
 
