@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* A formatting tag that is closed late around nested blocks now ends at its end tag, like in jsoup and the HTML spec. In `<a href="/x"><div><div>One</a>Two</div></div>` the text `Two` stayed inside the link, because only the first block was fixed. Formatting tags further out are no longer lost when another element is in between: in `<b><i><span><div>1</b>2</div>` the div was moved out of the `<i>`.
 * `[attr=value]` finds values with uppercase letters outside ASCII, like jsoup. The operand of the selector was lowercased with Unicode rules but the attribute with ASCII rules only, so `[title=Привет]` or `[title=Ödlan]` matched nothing, not even an identical value, and `[title!=Привет]` matched everything. `getElementsByAttributeValue` ignores the case of these letters now too.
 * An unclosed `<noscript>` in the head no longer ends with the text `EOF`, and the document gets its `<body>`. `<head><noscript>Hello` was parsed as `<noscript>HelloEOF</noscript>` with no body, so `body()` returned nil. At the end of the input the noscript now closes and the parser goes on in the head, as the HTML spec says.
 * A `<li>`, `<dd>` or `<dt>` start tag no longer adds an empty `<p>` when the previous item ends with an open paragraph. `<ul><li><p>a<li>b</ul>` was parsed with a stray `<p></p>` between the two items.
