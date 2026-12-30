@@ -1953,6 +1953,23 @@ class HtmlTreeBuilder: TreeBuilder {
         }
     }
     
+    /// Replaces `out` with `input`, which is inserted right after `bookmark`, or in the place of `out` if that is the bookmark.
+    func replaceActiveFormattingElement(_ out: Element, _ input: Element, after bookmark: Element) {
+        guard let bookmarkIndex = formattingElements.lastIndex(of: bookmark) else {
+            removeFromActiveFormattingElements(out)
+            return
+        }
+        if bookmark === out {
+            formattingElements[bookmarkIndex] = input
+        } else {
+            formattingElements.insert(input, at: bookmarkIndex + 1)
+            removeFromActiveFormattingElements(out)
+        }
+        if !formattingScopeTagNamesDirty {
+            formattingScopeTagNames.insert(input.nodeNameUTF8())
+        }
+    }
+
     func insertMarkerToFormattingElements() throws {
         guard formattingElements.count < Self.maximumOpenElementCount else {
             throw Exception.Error(
