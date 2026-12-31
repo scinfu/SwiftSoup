@@ -98,6 +98,16 @@ class ElementsTest: XCTestCase {
 		XCTAssertEqual("red green blue mellow", try els.get(1).className())
 	}
 
+	func testRemoveClassDoesNotAddClassAttribute() throws {
+		let doc: Document = try SwiftSoup.parse("<p>One</p><p id=2>Two</p><p class='active'>Three</p><p class='active last'>Four</p>")
+		doc.outputSettings().prettyPrint(pretty: false)
+
+		try doc.select("p").removeClass("active")
+
+		XCTAssertEqual("<p>One</p><p id=\"2\">Two</p><p>Three</p><p class=\"last\">Four</p>", try doc.body()?.html())
+		XCTAssertEqual("Four", try doc.select("[class]").text())
+	}
+
 	func testText() throws {
 		let h = "<div><p>Hello<p>there<p>world</div>"
 		let doc: Document = try SwiftSoup.parse(h)

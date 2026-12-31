@@ -339,6 +339,26 @@ class ElementTest: XCTestCase {
         XCTAssertEqual("mellow red", try div.className())
     }
 
+    func testRemovingLastClassRemovesAttribute() throws {
+        let doc = try SwiftSoup.parse("<p id=1 class=one>1</p><p id=2 class=' one '>2</p><p id=3 class='one two'>3</p><p id=4 class>4</p><p>5</p>")
+        doc.outputSettings().prettyPrint(pretty: false)
+        let ps = try doc.select("p")
+        XCTAssertEqual(4, try doc.select("[class]").size())
+
+        try ps.get(0).removeClass("one")
+        try ps.get(1).toggleClass("one")
+        try ps.get(2).classNames(OrderedSet<String>())
+        try ps.get(3).removeClass("one")
+
+        XCTAssertEqual("<p id=\"1\">1</p><p id=\"2\">2</p><p id=\"3\">3</p><p id=\"4\">4</p><p>5</p>", try doc.body()?.html())
+        XCTAssertTrue(try doc.select("[class]").isEmpty())
+        XCTAssertTrue(try doc.select(".one").isEmpty())
+
+        try ps.get(0).toggleClass("one")
+        XCTAssertEqual("<p id=\"1\" class=\"one\">1</p>", try ps.get(0).outerHtml())
+        XCTAssertTrue(try doc.select(".one").first() === ps.get(0))
+    }
+
     func testOuterHtml() throws {
         let doc = try SwiftSoup.parse("<div title='Tags &amp;c.'><img src=foo.png><p><!-- comment -->Hello<p>there")
         XCTAssertEqual("<html><head></head><body><div title=\"Tags &amp;c.\"><img src=\"foo.png\" /><p><!-- comment -->Hello</p><p>there</p></div></body></html>",
