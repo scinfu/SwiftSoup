@@ -63,6 +63,8 @@ class AttributeTest: XCTestCase {
         try p.classNames(OrderedSet(sequence: ["four", "five"]))
         XCTAssertEqual(try p.attr("class"), "four five")
         XCTAssertEqual(try p.outerHtml(), "<p CLASS=\"four five\">x</p>")
+        try p.removeClass("four").removeClass("five")
+        XCTAssertEqual(try p.outerHtml(), "<p>x</p>")
     }
 
     func testXMLAndForeignAttributeWritesKeepDistinctSpellings() throws {
