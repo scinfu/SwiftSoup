@@ -1099,6 +1099,7 @@ open class Element: Node {
      - returns: this element, for chaining
      - seealso: ``before(_:)-(Node)``
      */
+    @discardableResult
     @inline(__always)
     open override func after(_ node: Node) throws -> Element {
         return try super.after(node) as! Element
