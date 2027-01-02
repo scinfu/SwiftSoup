@@ -1194,6 +1194,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         var commonAncestor: Element? = nil
                         var seenFormattingElement: Bool = false
                         var formatIndex = 0
+                        var furthestIndex = 0
                         let stack: Array<Element> = tb.stack
                         // the spec doesn't limit to < 64, but in degenerate cases (9000+ stack depth) self prevents
                         // run-aways
@@ -1208,6 +1209,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             } else if seenFormattingElement {
                                 if tb.isSpecial(el) {
                                     furthestBlock = el
+                                    furthestIndex = si
                                     break
                                 }
                             }
@@ -1221,37 +1223,33 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         // tag in their source, but the steps below move their content.
                         tb.clearSourceRanges(from: formatIndex + 1)
 
-                        // todo: Let a bookmark note the position of the formatting element in the list of active formatting elements relative to the elements on either side of it in the list.
-                        // does that mean: int pos of format el in list?
-                        var node: Element? = furthestBlock
+                        // Notes the position in the list of active formatting elements for the adopter: the place of
+                        // the formatting element, or right after this element if the loop below moves it.
+                        var bookmark: Element = formatEl!
                         var lastNode: Element? = furthestBlock
-                        for _ in 0..<3 {
-                            if (node != nil && tb.onStack(node!)) {
-                                node = tb.aboveOnStack(node!)
+                        // The elements between the furthest block and the formatting element, from the inside out.
+                        for (index, node) in stack[(formatIndex + 1)..<furthestIndex].reversed().enumerated() {
+                            // Only the first three can be copied into the furthest block's new parents.
+                            if index >= 3 {
+                                tb.removeFromActiveFormattingElements(node)
                             }
-                            // note no bookmark check
-                            if (node != nil && !tb.isInActiveFormattingElements(node!)) {
-                                tb.removeFromStack(node!)
+                            if !tb.isInActiveFormattingElements(node) {
+                                tb.removeFromStack(node)
                                 continue
-                            } else if (node == formatEl) {
-                                break
                             }
 
-                            let replacement = tb.copyFormattingElement(node!)
-                            try tb.replaceActiveFormattingElement(node!, replacement)
-                            try tb.replaceOnStack(node!, replacement)
-                            node = replacement
+                            let replacement = tb.copyFormattingElement(node)
+                            try tb.replaceActiveFormattingElement(node, replacement)
+                            try tb.replaceOnStack(node, replacement)
 
-                            if (lastNode == furthestBlock) {
-                                // todo: move the aforementioned bookmark to be immediately after the node in the list of active formatting elements.
-                                // not getting how self bookmark both straddles the element above, but is inbetween here...
+                            if lastNode === furthestBlock {
+                                bookmark = replacement
                             }
-                            if (lastNode!.parent() != nil) {
+                            if lastNode!.parent() != nil {
                                 try lastNode?.remove()
                             }
-                            try node!.appendChild(lastNode!)
-
-                            lastNode = node
+                            try replacement.appendChild(lastNode!)
+                            lastNode = replacement
                         }
 
                         if Constants.InBodyEndTableFosters.contains(commonAncestor!.nodeNameUTF8()) {
@@ -1300,8 +1298,8 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             }
                         }
                         try furthest.appendChild(adopter)
-                        tb.removeFromActiveFormattingElements(formatEl)
-                        // todo: insert the element into the list of active formatting elements at the position of the aforementioned bookmark.
+                        // The adopter stays active, so that the next round can move it out of a nested block.
+                        tb.replaceActiveFormattingElement(formatEl!, adopter, after: bookmark)
                         tb.removeFromStack(formatEl!)
                         try tb.insertOnStackAfter(furthestBlock!, adopter)
                     }
