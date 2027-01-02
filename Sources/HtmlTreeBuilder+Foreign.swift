@@ -40,6 +40,7 @@ extension HtmlTreeBuilder {
         if !start.isSelfClosing() {
             try ensureCanOpenElement()
         }
+        try ensureCanCreateElement()
         start.ensureAttributes()
         var name = String(decoding: start.normalName() ?? [], as: UTF8.self)
         if namespace == .svg { name = Self.svgNames[name] ?? name }

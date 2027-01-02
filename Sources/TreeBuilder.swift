@@ -9,6 +9,8 @@ import Foundation
 
 public class TreeBuilder {
     static let maximumOpenElementCount = 512
+    internal var maxElementCount: Int? = nil
+    private var createdElementCount: Int = 0
     public var reader: CharacterReader
     var tokeniser: Tokeniser
     public var doc: Document // current doc we are building into
@@ -82,6 +84,7 @@ public class TreeBuilder {
         stack = Array<Element>()
         self.baseUri = trimmedBaseUri
         pendingAttributeElements.removeAll(keepingCapacity: true)
+        createdElementCount = 0
     }
 
     public func initialiseParse(_ input: UnsafeBufferPointer<UInt8>, owner: AnyObject?, _ baseUri: [UInt8], _ errors: ParseErrorList, _ settings: ParseSettings) {
@@ -108,6 +111,7 @@ public class TreeBuilder {
         stack = Array<Element>()
         self.baseUri = trimmedBaseUri
         pendingAttributeElements.removeAll(keepingCapacity: true)
+        createdElementCount = 0
     }
     
     func parse(_ input: [UInt8], _ baseUri: [UInt8],
@@ -244,5 +248,17 @@ public class TreeBuilder {
                 Message: "HTML/XML parser cannot open more than \(Self.maximumOpenElementCount) elements"
             )
         }
+    }
+
+    @inline(__always)
+    func ensureCanCreateElement() throws {
+        guard let maxElementCount else { return }
+        guard createdElementCount < maxElementCount else {
+            throw Exception.Error(
+                type: .IllegalArgumentException,
+                Message: "HTML/XML parser cannot create more than \(maxElementCount) elements"
+            )
+        }
+        createdElementCount &+= 1
     }
 }

@@ -392,6 +392,7 @@ class HtmlTreeBuilder: TreeBuilder {
         if hasAttributes {
             startTag.ensureAttributes()
         }
+        try ensureCanCreateElement()
         // Resolve tag once and avoid normalizeAttributes when there are no attrs.
         let tag: Tag = try startTag.resolveTag(settings, isSelfClosing: isSelfClosing)
         let skipChildReserve = isBulkBuilding || !hasAttributes
@@ -423,6 +424,7 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @discardableResult
     func insertStartTag(_ startTagName: [UInt8], attributes: Attributes? = nil) throws -> Element {
+        try ensureCanCreateElement()
         let tag: Tag
         if settings.preservesTagCase() {
             tag = try Tag.valueOf(startTagName, settings)
@@ -454,6 +456,7 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @discardableResult
     func insertEmpty(_ startTag: Token.StartTag) throws -> Element {
+        try ensureCanCreateElement()
         let hasAttributes = startTag.hasAnyAttributes()
         if hasAttributes {
             startTag.ensureAttributes()
@@ -494,6 +497,10 @@ class HtmlTreeBuilder: TreeBuilder {
     
     @discardableResult
     func insertForm(_ startTag: Token.StartTag, _ onStack: Bool) throws -> FormElement {
+        if onStack {
+            try ensureCanOpenElement()
+        }
+        try ensureCanCreateElement()
         if startTag.hasAnyAttributes() {
             startTag.ensureAttributes()
         }
@@ -512,9 +519,6 @@ class HtmlTreeBuilder: TreeBuilder {
             el = FormElement(tag, baseUri, attributes, skipChildReserve: isBulkBuilding)
         } else {
             el = FormElement(tag, baseUri, skipChildReserve: isBulkBuilding)
-        }
-        if onStack {
-            try ensureCanOpenElement()
         }
         setFormElement(el)
         if let range = startTag.sourceRange {
@@ -1901,7 +1905,8 @@ class HtmlTreeBuilder: TreeBuilder {
     
     /// A new element with the tag and attributes of `element` and no children, for the
     /// copies made by the adoption agency algorithm.
-    func copyFormattingElement(_ element: Element) -> Element {
+    func copyFormattingElement(_ element: Element) throws -> Element {
+        try ensureCanCreateElement()
         guard let attributes = element.attributes?.cloneForParserIfNonEmpty() else {
             return Element(element.tag(), baseUri, skipChildReserve: isBulkBuilding)
         }
