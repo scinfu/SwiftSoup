@@ -2673,27 +2673,37 @@ open class Element: Node {
     }
     
     /**
-     Set the element's `class` attribute to the supplied class names.
+     Set the element's `class` attribute to the supplied class names. An empty set removes the attribute.
      - parameter classNames: set of classes
      - returns: this element, for chaining
      */
     @discardableResult
     public func classNames(_ classNames: OrderedSet<String>) throws -> Element {
+        guard !classNames.isEmpty else {
+            if attributes?.hasKeyIgnoreCase(key: Element.classString) == true {
+                try removeAttr(Element.classString)
+            }
+            return self
+        }
         _ = ensureAttributes()
         try attributes?.put(attributeKeyForWrite(Element.classString), StringUtil.join(classNames, sep: " ").utf8Array)
         return self
     }
 
     private func setClassNamesUTF8(_ classNames: OrderedSet<[UInt8]>) throws {
+        guard !classNames.isEmpty else {
+            if attributes?.hasKeyIgnoreCase(key: Element.classString) == true {
+                try removeAttr(Element.classString)
+            }
+            return
+        }
         _ = ensureAttributes()
         var joined = [UInt8]()
-        if !classNames.isEmpty {
-            var byteCount = classNames.count - 1
-            for className in classNames {
-                byteCount += className.count
-            }
-            joined.reserveCapacity(byteCount)
+        var byteCount = classNames.count - 1
+        for className in classNames {
+            byteCount += className.count
         }
+        joined.reserveCapacity(byteCount)
         for (index, className) in classNames.enumerated() {
             if index > 0 {
                 joined.append(UInt8(ascii: " "))
@@ -2817,6 +2827,9 @@ open class Element: Node {
     @discardableResult
     @inline(__always)
     public func removeClass(_ className: String) throws -> Element {
+        guard attributes?.hasKeyIgnoreCase(key: Element.classString) == true else {
+            return self
+        }
         let classes = try classNamesUTF8()
         classes.remove(className.utf8Array)
         try setClassNamesUTF8(classes)
