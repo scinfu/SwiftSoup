@@ -1291,7 +1291,7 @@ open class StringUtil {
         if (base.pathComponents.isEmpty && base.absoluteString.last != "/" && !base.isFileURL) {
             base = base.appendingPathComponent("/", isDirectory: false)
         }
-        return URL(string: escapingQuery(in: relUrl), relativeTo: base)
+        return URL(string: escapingComponents(in: relUrl), relativeTo: base)
     }
 
     /**
@@ -1301,7 +1301,7 @@ open class StringUtil {
      * - returns: an absolute URL if one was able to be generated, or the empty string if not
      */
     public static func resolve(_ baseUrl: String, relUrl: String ) -> String {
-        let base = URL(string: escapingQuery(in: baseUrl))
+        let base = URL(string: escapingComponents(in: baseUrl))
         
         if base == nil || base?.scheme == nil {
             let abs = urlFromString(relUrl)
@@ -1331,48 +1331,161 @@ open class StringUtil {
         return String(decoding: bytes[first...last].filter { $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }, as: UTF8.self)
     }
 
-    // Foundation may escape every '%' when a query also contains an unescaped
-    // character (see #268). Decoding the query first would turn %26 into '&'.
-    private static func escapingQuery(in input: String) -> String {
+    // Foundation may escape every '%' in a path, query or fragment that also
+    // contains an unescaped character (see #268). Escape those characters here
+    // and keep the escapes that are there: decoding first would turn %26 into '&'.
+    private static func escapingComponents(in input: String) -> String {
         let bytes = input.utf8
-        guard let delimiter = bytes.firstIndex(where: { $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") }),
-              bytes[delimiter] == UInt8(ascii: "?") else { return input }
+        let fragment = bytes.firstIndex(of: UInt8(ascii: "#")) ?? bytes.endIndex
+        let query = bytes[..<fragment].firstIndex(of: UInt8(ascii: "?")) ?? fragment
+        guard query != fragment || bytes.contains(UInt8(ascii: "%")) else { return input }
 
+        let (path, hasScheme) = pathStart(in: bytes[..<query])
+        let firstSegmentEnd: String.Index
+        if !hasScheme && path < query && bytes[path] != UInt8(ascii: "/") {
+            firstSegmentEnd = bytes[path..<query].firstIndex(of: UInt8(ascii: "/")) ?? query
+        } else {
+            firstSegmentEnd = path
+        }
+        var output: [UInt8] = []
+        var copied = bytes.startIndex
+        let hex: [UInt8] = [
+            0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+            0x38, 0x39, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46
+        ]
+
+        @inline(__always)
         func isHex(_ byte: UInt8) -> Bool {
             (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
         }
 
-        let allowed = CharacterSet.urlQueryAllowed
-        let hex = Array("0123456789ABCDEF".utf8)
-        var output: [UInt8] = []
-        var start = bytes.startIndex
-        var i = bytes.index(after: delimiter)
-        while i < bytes.endIndex && bytes[i] != UInt8(ascii: "#") {
-            let byte = bytes[i]
-            let next = bytes.index(after: i)
-            if byte == UInt8(ascii: "%"), next < bytes.endIndex, isHex(bytes[next]) {
-                let last = bytes.index(after: next)
-                if last < bytes.endIndex, isHex(bytes[last]) {
-                    i = bytes.index(after: last)
-                    continue
+        @inline(__always)
+        func isEscape(at index: String.Index, end: String.Index) -> Bool {
+            let next = bytes.index(after: index)
+            guard next < end, isHex(bytes[next]) else { return false }
+            let last = bytes.index(after: next)
+            return last < end && isHex(bytes[last])
+        }
+
+        func escapeComponent(
+            _ range: Range<String.Index>,
+            requireExistingEscape: Bool,
+            isAllowed: (UInt8, String.Index) -> Bool
+        ) {
+            var hasExistingEscape = false
+            var needsEscape = false
+            var i = range.lowerBound
+            while i < range.upperBound {
+                let byte = bytes[i]
+                if byte == UInt8(ascii: "%") {
+                    if isEscape(at: i, end: range.upperBound) {
+                        hasExistingEscape = true
+                        i = bytes.index(i, offsetBy: 3)
+                        continue
+                    }
+                    needsEscape = true
+                } else if !isAllowed(byte, i) {
+                    needsEscape = true
+                }
+                i = bytes.index(after: i)
+                if needsEscape && (!requireExistingEscape || hasExistingEscape) {
+                    break
                 }
             }
-            if byte == UInt8(ascii: "%") || !allowed.contains(UnicodeScalar(byte)) {
-                output.append(contentsOf: bytes[start..<i])
-                output.append(UInt8(ascii: "%"))
-                output.append(hex[Int(byte >> 4)])
-                output.append(hex[Int(byte & 15)])
-                start = next
+            guard needsEscape, !requireExistingEscape || hasExistingEscape else { return }
+
+            var spanStart = copied
+            i = range.lowerBound
+            while i < range.upperBound {
+                let byte = bytes[i]
+                let next = bytes.index(after: i)
+                if byte == UInt8(ascii: "%"), isEscape(at: i, end: range.upperBound) {
+                    i = bytes.index(i, offsetBy: 3)
+                    continue
+                }
+                if byte == UInt8(ascii: "%") || !isAllowed(byte, i) {
+                    if output.isEmpty {
+                        output.reserveCapacity(bytes.count + 16)
+                    }
+                    output.append(contentsOf: bytes[spanStart..<i])
+                    output.append(UInt8(ascii: "%"))
+                    output.append(hex[Int(byte >> 4)])
+                    output.append(hex[Int(byte & 15)])
+                    spanStart = next
+                    copied = next
+                }
+                i = next
             }
-            i = next
+        }
+
+        escapeComponent(path..<query, requireExistingEscape: true) { byte, index in
+            isPathByte(byte) && (byte != UInt8(ascii: ":") || index >= firstSegmentEnd)
+        }
+        if query < fragment {
+            escapeComponent(bytes.index(after: query)..<fragment, requireExistingEscape: false) { byte, _ in
+                isQueryOrFragmentByte(byte)
+            }
+        }
+        if fragment < bytes.endIndex {
+            escapeComponent(bytes.index(after: fragment)..<bytes.endIndex, requireExistingEscape: true) { byte, _ in
+                isQueryOrFragmentByte(byte)
+            }
         }
         guard !output.isEmpty else { return input }
-        output.append(contentsOf: bytes[start...])
+        output.append(contentsOf: bytes[copied...])
         return String(decoding: output, as: UTF8.self)
     }
 
+    // The path follows a valid RFC 3986 scheme and authority, which may contain
+    // characters that must not be escaped, such as the brackets of an IPv6 host.
+    private static func pathStart(in bytes: Substring.UTF8View) -> (index: String.Index, hasScheme: Bool) {
+        var start = bytes.startIndex
+        var hasScheme = false
+        if let delimiter = bytes.firstIndex(where: { $0 == UInt8(ascii: ":") || $0 == UInt8(ascii: "/") }),
+           bytes[delimiter] == UInt8(ascii: ":"),
+           isScheme(bytes[..<delimiter]) {
+            start = bytes.index(after: delimiter)
+            hasScheme = true
+        }
+        guard bytes[start...].starts(with: "//".utf8) else { return (start, hasScheme) }
+        return (bytes[bytes.index(start, offsetBy: 2)...].firstIndex(of: UInt8(ascii: "/")) ?? bytes.endIndex, hasScheme)
+    }
+
+    private static func isScheme(_ bytes: Substring.UTF8View) -> Bool {
+        guard let first = bytes.first,
+              (65...90).contains(first) || (97...122).contains(first) else {
+            return false
+        }
+        for byte in bytes.dropFirst() {
+            let valid = (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+                || byte == UInt8(ascii: "+") || byte == UInt8(ascii: "-") || byte == UInt8(ascii: ".")
+            if !valid {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isPathByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 48...57, 65...90, 97...122,
+             UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"),
+             UInt8(ascii: "!"), UInt8(ascii: "$"), UInt8(ascii: "&"), UInt8(ascii: "'"),
+             UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "*"), UInt8(ascii: "+"),
+             UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "="), UInt8(ascii: ":"),
+             UInt8(ascii: "@"), UInt8(ascii: "/"):
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isQueryOrFragmentByte(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: "?") || isPathByte(byte)
+    }
+
     private static func urlFromString(_ input: String) -> URL? {
-        let escaped = escapingQuery(in: input)
+        let escaped = escapingComponents(in: input)
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
         return CFURLCreateWithString(nil, escaped as CFString, nil) as URL?
 #else
