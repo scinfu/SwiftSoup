@@ -1899,6 +1899,17 @@ class HtmlTreeBuilder: TreeBuilder {
         }
     }
     
+    /// A new element with the tag and attributes of `element` and no children, for the
+    /// copies made by the adoption agency algorithm.
+    func copyFormattingElement(_ element: Element) -> Element {
+        guard let attributes = element.attributes?.cloneForParserIfNonEmpty() else {
+            return Element(element.tag(), baseUri, skipChildReserve: isBulkBuilding)
+        }
+        let copy = Element(element.tag(), baseUri, attributes, skipChildReserve: isBulkBuilding)
+        registerPendingAttributes(copy)
+        return copy
+    }
+
     func clearFormattingElementsToLastMarker() {
         while (!formattingElements.isEmpty) {
             let el: Element? = removeLastFormattingElement()

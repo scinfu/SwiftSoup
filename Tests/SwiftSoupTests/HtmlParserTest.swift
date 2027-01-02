@@ -646,6 +646,15 @@ class HtmlParserTest: XCTestCase {
 		XCTAssertEqual("<b>1</b>\n<p><b>2</b>3</p>", try doc.body()!.html())
 	}
 
+	func testMisnestedTagsKeepAttributesOfInnerElements() throws {
+		let link = try SwiftSoup.parse("<b><a href=\"/x\" class=c><div>One</b></a>")
+		XCTAssertEqual("<b><a href=\"/x\" class=\"c\"></a></b><a href=\"/x\" class=\"c\"></a><div><a href=\"/x\" class=\"c\"><b>One</b></a></div>", try TextUtil.stripNewlines(link.body()!.html()))
+		XCTAssertEqual("One", try link.select("a[href=/x]").text())
+
+		let font = try SwiftSoup.parse("<b><font color=red><p>1</b>2</font>")
+		XCTAssertEqual("<b><font color=\"red\"></font></b><font color=\"red\"></font><p><font color=\"red\"><b>1</b>2</font></p>", try TextUtil.stripNewlines(font.body()!.html()))
+	}
+
 	func testhandlesUnexpectedMarkupInTables() throws {
 		// whatwg - tests markers in active formatting (if they didn't work, would get in in table)
 		// also tests foster parenting

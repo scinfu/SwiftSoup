@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* Misnested formatting tags no longer lose the attributes of the tags between them. In `<b><a href="/x"><div>One</b></a>` the link around `One` was parsed as `<a>` with no `href`, so `select("a[href]")` missed its text. The copies the parser makes there now keep all attributes, like jsoup and the HTML spec.
 * `[attr=value]` finds values with uppercase letters outside ASCII, like jsoup. The operand of the selector was lowercased with Unicode rules but the attribute with ASCII rules only, so `[title=Привет]` or `[title=Ödlan]` matched nothing, not even an identical value, and `[title!=Привет]` matched everything. `getElementsByAttributeValue` ignores the case of these letters now too.
 * An unclosed `<noscript>` in the head no longer ends with the text `EOF`, and the document gets its `<body>`. `<head><noscript>Hello` was parsed as `<noscript>HelloEOF</noscript>` with no body, so `body()` returned nil. At the end of the input the noscript now closes and the parser goes on in the head, as the HTML spec says.
 * A `<li>`, `<dd>` or `<dt>` start tag no longer adds an empty `<p>` when the previous item ends with an open paragraph. `<ul><li><p>a<li>b</ul>` was parsed with a stray `<p></p>` between the two items.
