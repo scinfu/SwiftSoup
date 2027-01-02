@@ -2129,9 +2129,31 @@ open class Element: Node {
         stack.reserveCapacity(childNodes.count + 1)
         stack.append((self, Element.preserveWhitespace(parent())))
         var lastWasWhite = false
-        while let (node, inheritedWhitespace) = stack.popLast() {
+        var blockExitDepth = -1
+        var blockExitDepths: ContiguousArray<Int> = []
+        var needsBlockSpace = false
+        while !stack.isEmpty {
+            if stack.count == blockExitDepth {
+                blockExitDepth = blockExitDepths.popLast() ?? -1
+                if !accum.isEmpty && !lastWasWhite {
+                    needsBlockSpace = true
+                }
+            }
+            let (node, inheritedWhitespace) = stack.removeLast()
             var preservesWhitespace = inheritedWhitespace
             if let textNode = node as? TextNode {
+                if needsBlockSpace {
+                    let slice = textNode.wholeTextSlice()
+                    if !slice.isEmpty {
+                        if !accum.isEmpty && !lastWasWhite {
+                            if !preservesWhitespace || !slice[slice.startIndex].isWhitespace {
+                                accum.append(UTF8Arrays.whitespace)
+                                lastWasWhite = true
+                            }
+                        }
+                        needsBlockSpace = false
+                    }
+                }
                 Element.appendNormalisedTextTracking(
                     accum,
                     textNode,
@@ -2140,23 +2162,41 @@ open class Element: Node {
                 )
                 continue
             }
+            var separatesAfter = false
             if let element = node as? Element {
                 let elementType = type(of: element)
-                if elementType == Element.self || elementType == Document.self || elementType == FormElement.self {
+                let isBuiltIn = (elementType == Element.self || elementType == Document.self || elementType == FormElement.self)
+                if isBuiltIn {
                     preservesWhitespace = preservesWhitespace || element._tag.preserveWhitespace()
                 } else {
                     // Custom parent views may differ from the traversal's structural parent.
                     preservesWhitespace = Element.preserveWhitespace(element)
                 }
-                if !accum.isEmpty &&
-                    (element.isBlock() || Tag.isBr(element._tag)) &&
-                    !lastWasWhite {
+                let isBlock: Bool
+                if isBuiltIn && type(of: element._tag) == Tag.self {
+                    isBlock = element._tag.isBlock()
+                    separatesAfter = element._tag.separatesTextAfter()
+                } else {
+                    isBlock = element.isBlock()
+                    separatesAfter = isBlock && !element._tag.isDelInsOrS()
+                }
+                if !accum.isEmpty && (isBlock || Tag.isBr(element._tag)) && !lastWasWhite {
                     accum.append(UTF8Arrays.whitespace)
                     lastWasWhite = true
+                    needsBlockSpace = false
                 }
             }
             let children = node.childNodes
             if !children.isEmpty {
+                if separatesAfter {
+                    let exitDepth = stack.count
+                    if exitDepth > 0 && exitDepth != blockExitDepth {
+                        if blockExitDepth >= 0 {
+                            blockExitDepths.append(blockExitDepth)
+                        }
+                        blockExitDepth = exitDepth
+                    }
+                }
                 var i = children.count - 1
                 while i >= 0 {
                     stack.append((children[i], preservesWhitespace))

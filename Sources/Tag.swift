@@ -141,10 +141,12 @@ open class Tag: Hashable, @unchecked Sendable {
         var formList: Bool
         /// a control that can be submitted in a form: input etc
         var formSubmit: Bool
+        /// whether block-level text normalization separates following text with a space
+        var separatesTextAfter: Bool
         
-        static let forBlockTag = Traits(isBlock: true, formatAsBlock: true, canContainBlock: true, canContainInline: true, empty: false, selfClosing: false, preserveWhitespace: false, formList: false, formSubmit: false)
+        static let forBlockTag = Traits(isBlock: true, formatAsBlock: true, canContainBlock: true, canContainInline: true, empty: false, selfClosing: false, preserveWhitespace: false, formList: false, formSubmit: false, separatesTextAfter: true)
         
-        static let forInlineTag = Traits(isBlock: false, formatAsBlock: false, canContainBlock: false, canContainInline: true, empty: false, selfClosing: false, preserveWhitespace: false, formList: false, formSubmit: false)
+        static let forInlineTag = Traits(isBlock: false, formatAsBlock: false, canContainBlock: false, canContainInline: true, empty: false, selfClosing: false, preserveWhitespace: false, formList: false, formSubmit: false, separatesTextAfter: false)
 
     }
 
@@ -237,6 +239,7 @@ open class Tag: Hashable, @unchecked Sendable {
         // not defined: create default; go anywhere, do anything! (incl be inside a <p>)
         var traits = Traits.forBlockTag
         traits.isBlock = false
+        traits.separatesTextAfter = false
         traits.selfClosing = isSelfClosing
         let tag = Tag(normalizedTagName, traits: traits)
         storeUnknownTag(normalizedTagName, isSelfClosing: isSelfClosing, tag)
@@ -367,6 +370,7 @@ open class Tag: Hashable, @unchecked Sendable {
         // not defined: create default; go anywhere, do anything! (incl be inside a <p>)
         var traits = Traits.forBlockTag
         traits.isBlock = false
+        traits.separatesTextAfter = false
         traits.selfClosing = isSelfClosing
         let tag = Tag(normalizedTagName, traits: traits)
         storeUnknownTag(normalizedTagName, isSelfClosing: isSelfClosing, tag)
@@ -418,6 +422,16 @@ open class Tag: Hashable, @unchecked Sendable {
     @inline(__always)
     public static func valueOf(_ tagName: [UInt8]) throws -> Tag {
         return try valueOf(tagName, ParseSettings.preserveCase)
+    }
+
+    @inline(__always)
+    internal func separatesTextAfter() -> Bool {
+        return traits.separatesTextAfter
+    }
+
+    @inline(__always)
+    internal func isDelInsOrS() -> Bool {
+        return traits.isBlock && !traits.separatesTextAfter
     }
 
     /**
@@ -610,6 +624,9 @@ open class Tag: Hashable, @unchecked Sendable {
     private static let formSubmitTags: Set<[UInt8]> = Set([
         "input", "keygen", "object", "select", "textarea"
     ].map { $0.utf8Array })
+    private static let inlineWordBlockTags: Set<[UInt8]> = Set([
+        "del", "ins", "s"
+    ].map { $0.utf8Array })
 
     static private func initializeMaps() throws -> Dictionary<[UInt8], Tag> {
         var dict = Dictionary<[UInt8], Tag>()
@@ -632,6 +649,9 @@ open class Tag: Hashable, @unchecked Sendable {
             }
             if formSubmitTags.contains(tagName) {
                 result.formSubmit = true
+            }
+            if inlineWordBlockTags.contains(tagName) {
+                result.separatesTextAfter = false
             }
             return result
         }

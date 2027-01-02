@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* `Element.text()` (and normalized text getters and selectors such as `textUTF8()`, `Elements.text()`, `:contains(...)`, and `:matches(...)`) now separates block elements from following text or inline elements with a space without widening the traversal stack or adding redundant spaces before existing whitespace inside `<pre>`. `del`, `ins`, and `s` remain inline-word compatible.
 * An unclosed `<template>` in the head no longer leaves the document without a `<body>`. `<title>x</title><template>Hello` stopped at the end of the input, so `body()` returned nil. The template now closes there and the parser goes on in the head, as the HTML spec says. A template between `</head>` and `<body>` no longer starts a second `<head>`.
 * `Document.charset(_:)` leaves `meta` elements inside a `<template>` unchanged, and puts the charset declaration in the document head. It updated the template's `meta` and could leave the head without one.
 * `Whitelist()` is public, so apps can start from an empty whitelist as the README shows. The initializer was internal, and the README example did not compile outside the package.
