@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* `Document.charset(_:)` leaves `meta` elements inside a `<template>` unchanged, and puts the charset declaration in the document head. It updated the template's `meta` and could leave the head without one.
 * `Whitelist()` is public, so apps can start from an empty whitelist as the README shows. The initializer was internal, and the README example did not compile outside the package.
 * Characters in text and attribute values that the output charset cannot represent are escaped for every charset, not only ASCII. With `.isoLatin1`, `€` was written as is, so the output could not be encoded as Latin-1. It is now written as `&#x20ac;`.
 * `:contains` and `:containsOwn` normalize the whitespace of the search text, like jsoup. The text of an element has its whitespace collapsed, but the search text did not, so `p:contains(Total  price)` or a search text with a newline, a tab or a non-breaking space matched nothing, not even `<p>Total&nbsp;price</p>`. The same goes for `getElementsContainingText` and `getElementsContainingOwnText`. The text as written still matches in elements that keep their whitespace, like `<pre>`.
