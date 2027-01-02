@@ -42,6 +42,19 @@ final class ReconstructedFormattingAttributesTest: XCTestCase {
         XCTAssertEqual(try bs.map { try $0.attr("title") }, ["a", "b"])
     }
 
+    func testCopiesOfElementsInsideTheClosedTagDoNotShareAttributes() throws {
+        for tracksSource in [true, false] {
+            let parser = Parser.htmlParser().settings(ParseSettings(false, false, tracksSource))
+            let doc = try SwiftSoup.parse("<b><i title=a><p>One</b>Two", "", parser)
+            let copies = try doc.select("i").array()
+            XCTAssertEqual(try copies.map { try $0.attr("title") }, ["a", "a"])
+
+            try copies[1].attr("title", "b")
+            XCTAssertEqual(try copies.map { try $0.attr("title") }, ["a", "b"])
+            XCTAssertEqual(try doc.select("i[title=b]").size(), 1)
+        }
+    }
+
     func testReconstructedAndAdoptedElementsAvoidEagerAttributeAndObserverAllocations() throws {
         let noAttrDoc = try SwiftSoup.parse("<p><b>One</p><p>Two</p><p>Three</p>")
         let noAttrBs = try noAttrDoc.select("b").array()
