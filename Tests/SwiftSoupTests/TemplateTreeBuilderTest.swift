@@ -79,6 +79,46 @@ final class TemplateTreeBuilderTest: XCTestCase {
         XCTAssertEqual(try doc.select("body > p > template").size(), 1)
     }
 
+    func testUnclosedTemplateInHeadStillCreatesBody() throws {
+        let cases = [
+            ("<template>", "<head><template></template></head><body></body>"),
+            ("<title>t</title><template><p>a", "<head><title>t</title><template><p>a</p></template></head><body></body>"),
+            ("<head><template>a</head><body>b", "<head><template>ab</template></head><body></body>"),
+            ("<template>a<template><td>b", "<head><template>a<template><td>b</td></template></template></head><body></body>"),
+            ("<template><script>a", "<head><template><script>a</script></template></head><body></body>"),
+            ("<head></head><template>a", "<head><template>a</template></head><body></body>"),
+            ("<body><template>a", "<head></head><body><template>a</template></body>")
+        ]
+        for (html, expected) in cases {
+            let doc = try parse(html)
+            XCTAssertEqual(try doc.select("html").html(), expected, html)
+            XCTAssertEqual(String(decoding: try doc.outerHtmlUTF8WithoutSourceReuse(), as: UTF8.self),
+                           "<!doctype html><html>\(expected)</html>", html)
+        }
+    }
+
+    func testTemplateAfterHeadDoesNotCreateSecondHead() throws {
+        let doc = try parse("<head><title>t</title></head><template>a</template><link rel='x'><body><p>c")
+        XCTAssertEqual(try doc.select("html").html(),
+                       "<head><title>t</title><template>a</template><link rel='x'></head><body><p>c</p></body>")
+    }
+
+    func testUnclosedTemplatesInFragmentsStopAtEOF() throws {
+        for name in ["div", "template", "head", "table"] {
+            let context = try Element(Tag.valueOf(name.utf8Array), [])
+            let nodes = try Parser.parseFragment("<template>a<template>b", context, [])
+            XCTAssertEqual(nodes.count, 1, name)
+            XCTAssertEqual(try nodes.first?.outerHtml().filter { !$0.isWhitespace },
+                           "<template>a<template>b</template></template>", name)
+        }
+    }
+
+    func testDeeplyNestedUnclosedTemplatesCreateBody() throws {
+        let doc = try parse(String(repeating: "<template>", count: 500))
+        XCTAssertEqual(try doc.select("head template").size(), 500)
+        XCTAssertNotNil(doc.body())
+    }
+
     func testForeignIntegrationScopeDoesNotCloseOuterParagraph() throws {
         let doc = try parse("<p id='outer'>before<svg><title><p id='inner'>inside</p></title></svg>after</p><p id='next'>next")
         XCTAssertEqual(try doc.getElementById("outer")?.ownText(), "beforeafter")

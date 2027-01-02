@@ -1437,7 +1437,7 @@ class HtmlTreeBuilder: TreeBuilder {
             transition(HtmlTreeBuilderState.InFrameset)
             return true
         case .html:
-            transition(HtmlTreeBuilderState.BeforeHead)
+            transition(headElement == nil ? .BeforeHead : .AfterHead)
             return true
         default:
             break

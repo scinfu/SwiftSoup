@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* An unclosed `<template>` in the head no longer leaves the document without a `<body>`. `<title>x</title><template>Hello` stopped at the end of the input, so `body()` returned nil. The template now closes there and the parser goes on in the head, as the HTML spec says. A template between `</head>` and `<body>` no longer starts a second `<head>`.
 * `Document.charset(_:)` leaves `meta` elements inside a `<template>` unchanged, and puts the charset declaration in the document head. It updated the template's `meta` and could leave the head without one.
 * `Whitelist()` is public, so apps can start from an empty whitelist as the README shows. The initializer was internal, and the README example did not compile outside the package.
 * Characters in text and attribute values that the output charset cannot represent are escaped for every charset, not only ASCII. With `.isoLatin1`, `€` was written as is, so the output could not be encoded as Latin-1. It is now written as `&#x20ac;`.

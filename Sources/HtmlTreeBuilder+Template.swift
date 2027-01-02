@@ -51,8 +51,9 @@ extension HtmlTreeBuilder {
         case .EndTag:
             return token.asEndTag().normalNameEquals("template".utf8Array) ? try endTemplate() : false
         case .EOF:
+            guard try endTemplate() else { return true }
             while try endTemplate() {}
-            return true
+            return try process(token)
         }
     }
 }
