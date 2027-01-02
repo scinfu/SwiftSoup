@@ -1237,7 +1237,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                                 break
                             }
 
-                            let replacement = tb.copyFormattingElement(node!)
+                            let replacement = try tb.copyFormattingElement(node!)
                             try tb.replaceActiveFormattingElement(node!, replacement)
                             try tb.replaceOnStack(node!, replacement)
                             node = replacement
@@ -1266,7 +1266,7 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                             try commonAncestor!.appendChild(lastNode!)
                         }
 
-                        let adopter = tb.copyFormattingElement(formatEl!)
+                        let adopter = try tb.copyFormattingElement(formatEl!)
                         let furthest = furthestBlock!
                         if !furthest.childNodes.isEmpty {
                             // Bulk-transfer children in O(M) instead of repeated index-0

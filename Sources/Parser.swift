@@ -16,6 +16,7 @@ public class Parser {
 
 	private var _treeBuilder: TreeBuilder
 	private var _maxErrors: Int = DEFAULT_MAX_ERRORS
+	private var _maxElements: Int? = nil
 	private var _errors: ParseErrorList = ParseErrorList(16, 16)
 	private var _settings: ParseSettings
 
@@ -30,6 +31,7 @@ public class Parser {
 
 	public func parseInput(_ html: [UInt8], _ baseUri: [UInt8]) throws -> Document {
 		_errors = isTrackErrors() ? ParseErrorList.tracking(_maxErrors) : ParseErrorList.noTracking()
+		_treeBuilder.maxElementCount = _maxElements
 		return try _treeBuilder.parse(html, baseUri, _errors, _settings)
 	}
     
@@ -59,6 +61,7 @@ public class Parser {
 	@discardableResult
 	public func setTreeBuilder(_ treeBuilder: TreeBuilder) -> Parser {
 		self._treeBuilder = treeBuilder
+		self._treeBuilder.maxElementCount = _maxElements
 		return self
 	}
 
@@ -87,6 +90,27 @@ public class Parser {
 	*/
 	public func getErrors() -> ParseErrorList {
 		return _errors
+	}
+
+	/**
+	 Limit the total number of elements the parser may create during a single parse (including implicitly created,
+	 void, foreign, reconstructed formatting, and adoption agency elements). Defaults to `nil` (no total limit).
+	 - parameter maxElements: maximum number of elements to create, or `nil` to disable the limit. Negative values clamp to `0`.
+	 - returns: this, for chaining.
+	*/
+	@discardableResult
+	public func setMaxElements(_ maxElements: Int?) -> Parser {
+		_maxElements = maxElements.map { max(0, $0) }
+		_treeBuilder.maxElementCount = _maxElements
+		return self
+	}
+
+	/**
+	 Retrieve the configured maximum total number of elements per parse, or `nil` if unlimited.
+	 - returns: current element limit, if set.
+	*/
+	public func getMaxElements() -> Int? {
+		return _maxElements
 	}
 
 	@discardableResult

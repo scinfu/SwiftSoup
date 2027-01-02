@@ -251,6 +251,7 @@ public class XmlTreeBuilder: TreeBuilder {
         if !isSelfClosing {
             try ensureCanOpenElement()
         }
+        try ensureCanCreateElement()
         let el: Element
         if let attributes = startTag._attributes {
             el = try Element(tag, baseUri, settings.normalizeAttributes(attributes), skipChildReserve: skipChildReserve)
