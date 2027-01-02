@@ -48,6 +48,19 @@ final class ContainsTextParityTest: XCTestCase {
         try assertParity("<pre><span>a  b</span> c</pre>", needles: ["a  b", "a b", "b c"])
     }
 
+    func testWhitespaceInSearchTextIsNormalized() throws {
+        for text in ["Total price", "Total&nbsp;price", "Total\n   price", "Total price é"] {
+            let doc = try SwiftSoup.parse("<p>\(text)</p><p>Totalprice</p>")
+            for needle in ["total price", "total  price", "total\n    price", "total\tprice", "total\u{A0}price"] {
+                let message = "\(text.debugDescription) needle=\(needle.debugDescription)"
+                XCTAssertEqual(1, try doc.select("p:contains(\(needle))").size(), message)
+                XCTAssertEqual(1, try doc.select("p:containsOwn(\(needle))").size(), message)
+                XCTAssertEqual(4, try doc.getElementsContainingText(needle).size(), message) // document, html, body, p
+                XCTAssertEqual(1, try doc.getElementsContainingOwnText(needle).size(), message)
+            }
+        }
+    }
+
     func testTrailingWhitespaceCannotCompleteAMatchAfterTrimming() throws {
         for html in ["<p>a </p>", "<p>a<br></p>", "<p>a <b></b></p>", "<p>a<div></div></p>",
                      "<p>a&nbsp;</p>", "<p> a <b>b</b> </p>"] {

@@ -1966,7 +1966,7 @@ open class Element: Node {
     
     /**
      Find elements that contain the specified string. The search is case insensitive. The text may appear directly
-     in the element, or in any of its descendants.
+     in the element, or in any of its descendants. Whitespace in the string is normalized, like in ``text(trimAndNormaliseWhitespace:)``.
      - parameter searchText: to look for in the element's text
      - returns: elements that contain the string, case insensitive.
      - seealso: ``text(_:)``
@@ -1977,7 +1977,7 @@ open class Element: Node {
     
     /**
      Find elements that directly contain the specified string. The search is case insensitive. The text must appear directly
-     in the element, not in any of its descendants.
+     in the element, not in any of its descendants. Whitespace in the string is normalized, like in ``ownText()``.
      - parameter searchText: to look for in the element's own text
      - returns: elements that contain the string, case insensitive.
      - seealso: ``ownText()``
