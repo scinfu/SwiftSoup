@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* Late-closed formatting tags around nested blocks now end at their end tag (adopter bookmark re-insertion and full inner-loop traversal), preserving attributes on inner formatting copies via `copyFormattingElement` and invalidating enclosing source ranges.
 * An unclosed `<template>` in the head no longer leaves the document without a `<body>`. `<title>x</title><template>Hello` stopped at the end of the input, so `body()` returned nil. The template now closes there and the parser goes on in the head, as the HTML spec says. A template between `</head>` and `<body>` no longer starts a second `<head>`.
 * `Document.charset(_:)` leaves `meta` elements inside a `<template>` unchanged, and puts the charset declaration in the document head. It updated the template's `meta` and could leave the head without one.
 * `Whitelist()` is public, so apps can start from an empty whitelist as the README shows. The initializer was internal, and the README example did not compile outside the package.

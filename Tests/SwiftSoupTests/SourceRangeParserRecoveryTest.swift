@@ -148,4 +148,24 @@ final class SourceRangeParserRecoveryTest: XCTestCase {
             _ = try XCTUnwrap(d.select("p").first()).text("edited")
         }
     }
+
+    func testNestedBlockAdoptionAgencyRoundTripsAcrossSerializers() throws {
+        let snippets = [
+            "<a href=/x><div><div>One</a>Two</div>Three</div>",
+            "<b><a href=\"/x\" class=c><div><div>One</b>Two</div></div>",
+            "<b><i><span><div><p>1</b>2</div>3",
+            "<b><i><em><u><code><p>1</b>2"
+        ]
+        for snippet in snippets {
+            for html in ["<div>\(snippet)</div>", "<html><head></head><body>\(snippet)</body></html>"] {
+                try assertSourceTrackedRoundTrip(html)
+                try assertSourceTrackedRoundTrip(html) { d in
+                    _ = try XCTUnwrap(d.select("html").first()).attr("lang", "en")
+                }
+                try assertSourceTrackedRoundTrip(html) { d in
+                    _ = try XCTUnwrap(d.body()).append("<span>z</span>")
+                }
+            }
+        }
+    }
 }

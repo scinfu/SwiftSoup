@@ -655,6 +655,55 @@ class HtmlParserTest: XCTestCase {
 		XCTAssertEqual("<b><font color=\"red\"></font></b><font color=\"red\"></font><p><font color=\"red\"><b>1</b>2</font></p>", try TextUtil.stripNewlines(font.body()!.html()))
 	}
 
+	func testMisnestedTagsAroundNestedBlocks() throws {
+		// The text after the end tag must not stay inside the link or the bold element of the inner block.
+		let link = try SwiftSoup.parse("<a href=/x><div><div>One</a>Two</div>Three</div>")
+		XCTAssertEqual("<a href=\"/x\"></a><div><a href=\"/x\"></a><div><a href=\"/x\">One</a>Two</div>Three</div>", try TextUtil.stripNewlines(link.body()!.html()))
+		XCTAssertEqual("One", try link.select("a").text())
+
+		let bold = try SwiftSoup.parse("<b><div><section><p>1</b>2</p>3</section>4</div>5")
+		XCTAssertEqual("1", try bold.select("b").text())
+		XCTAssertEqual("12345", try bold.text().replacingOccurrences(of: " ", with: ""))
+
+		// The second link closes the first one.
+		let links = try SwiftSoup.parse("<a href=/1><div><div>One<a href=/2>Two</a></div></div>")
+		XCTAssertEqual("One", try links.select("a[href=/1]").text())
+		XCTAssertEqual("Two", try links.select("a[href=/2]").text())
+
+		// Attributes on inner formatting elements are preserved across nested blocks too.
+		let innerLink = try SwiftSoup.parse("<b><a href=\"/x\" class=c><div><div>One</b>Two</div></div>")
+		XCTAssertEqual("One", try innerLink.select("b").text())
+		XCTAssertEqual("OneTwo", try innerLink.select("a[href=/x].c").text().replacingOccurrences(of: " ", with: ""))
+		XCTAssertEqual(0, try innerLink.select("a:not([href])").size())
+
+		let innerItalic = try SwiftSoup.parse("<a href=\"/x\"><i title=\"t\"><div><div>One</a>Two</div></div>")
+		XCTAssertEqual("One", try innerItalic.select("a[href=/x]").text())
+		XCTAssertEqual("OneTwo", try innerItalic.select("i[title=t]").text().replacingOccurrences(of: " ", with: ""))
+		XCTAssertEqual(0, try innerItalic.select("i:not([title])").size())
+	}
+
+	func testMisnestedTagsKeepFormattingAroundOtherElements() throws {
+		// The <i> is not next to the block, but still applies to the text in it.
+		let doc = try SwiftSoup.parse("<b><i><span><div>1</b>2</div>3")
+		XCTAssertEqual("<b><i><span></span></i></b><i><div><b>1</b>2</div>3</i>", try TextUtil.stripNewlines(doc.body()!.html()))
+
+		// Only three elements are copied, as in the HTML spec.
+		let many = try SwiftSoup.parse("<b><i><em><u><code><p>1</b>2")
+		XCTAssertEqual("<b><i><em><u><code></code></u></em></i></b><em><u><code><p><b>1</b>2</p></code></u></em>", try TextUtil.stripNewlines(many.body()!.html()))
+	}
+
+	func testMisnestedTagsAroundNestedBlocksAreNotReplayedFromSource() throws {
+		for html in ["<a href=/x><div><div>One</a>Two</div>Three</div>", "<b><i><span><div><p>1</b>2</div>3", "<b><i><em><u><code><p>1</b>2"] {
+			let results = try [true, false].map { tracksSource -> String in
+				let parser = Parser.htmlParser().settings(ParseSettings(false, false, tracksSource))
+				let doc = try SwiftSoup.parse(html, "", parser)
+				doc.outputSettings().prettyPrint(pretty: false)
+				return try doc.body()!.html()
+			}
+			XCTAssertEqual(results[0], results[1], html)
+		}
+	}
+
 	func testhandlesUnexpectedMarkupInTables() throws {
 		// whatwg - tests markers in active formatting (if they didn't work, would get in in table)
 		// also tests foster parenting
