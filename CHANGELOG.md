@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 ## Unreleased
+* `Whitelist()` is public, so apps can start from an empty whitelist as the README shows. The initializer was internal, and the README example did not compile outside the package.
 * Characters in text and attribute values that the output charset cannot represent are escaped for every charset, not only ASCII. With `.isoLatin1`, `€` was written as is, so the output could not be encoded as Latin-1. It is now written as `&#x20ac;`.
 * `:contains` and `:containsOwn` normalize the whitespace of the search text, like jsoup. The text of an element has its whitespace collapsed, but the search text did not, so `p:contains(Total  price)` or a search text with a newline, a tab or a non-breaking space matched nothing, not even `<p>Total&nbsp;price</p>`. The same goes for `getElementsContainingText` and `getElementsContainingOwnText`. The text as written still matches in elements that keep their whitespace, like `<pre>`.
 * Misnested formatting tags no longer lose the attributes of the tags between them. In `<b><a href="/x"><div>One</b></a>` the link around `One` was parsed as `<a>` with no `href`, so `select("a[href]")` missed its text. The copies the parser makes there now keep all attributes, like jsoup and the HTML spec.
