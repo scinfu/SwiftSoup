@@ -243,4 +243,35 @@ class StringUtilTest: XCTestCase {
         XCTAssertEqual(StringUtil.resolve("https://other.example/", relUrl: url), expected)
         XCTAssertEqual(StringUtil.resolve("", relUrl: expected), expected)
     }
+
+    func testResolveKeepsPathAndFragmentEscapes() throws {
+        let base = "https://example.com/docs/"
+        for (reference, expected) in [
+            ("report%20[1].pdf", "https://example.com/docs/report%20%5B1%5D.pdf"),
+            ("caf%C3%A9 é/100%", "https://example.com/docs/caf%C3%A9%20%C3%A9/100%25"),
+            ("100% %20[1]", "https://example.com/docs/100%25%20%20%5B1%5D"),
+            ("item%20[1]:info", "https://example.com/docs/item%20%5B1%5D%3Ainfo"),
+            ("a%20b:c/d", "https://example.com/docs/a%20b%3Ac/d"),
+            ("a%20b:c[1]/d", "https://example.com/docs/a%20b%3Ac%5B1%5D/d"),
+            ("./item%20[1]:info", "https://example.com/docs/item%20%5B1%5D:info"),
+            ("a/item%20[1]:info", "https://example.com/docs/a/item%20%5B1%5D:info"),
+            ("#s%20[1]", "https://example.com/docs/#s%20%5B1%5D"),
+            ("a%2Fb;v=1|c?q=x%20y|z#s%20[1]", "https://example.com/docs/a%2Fb;v=1%7Cc?q=x%20y%7Cz#s%20%5B1%5D"),
+            ("//cdn.example.com/a%20b c", "https://cdn.example.com/a%20b%20c"),
+            ("http://user:p%40ss@[::1]:80/a%20b c", "http://user:p%40ss@[::1]:80/a%20b%20c"),
+            ("mailto:a%20b c@example.com", "mailto:a%20b%20c@example.com"),
+            ("https://example.com/a%20b?q=c%20d#e%20f", "https://example.com/a%20b?q=c%20d#e%20f")
+        ] {
+            XCTAssertEqual(StringUtil.resolve(base, relUrl: reference), expected, reference)
+            XCTAssertEqual(StringUtil.resolve(try XCTUnwrap(URL(string: base)), relUrl: reference)?.absoluteURL.absoluteString, expected, reference)
+            XCTAssertEqual(StringUtil.resolve(base, relUrl: expected), expected, expected)
+        }
+        XCTAssertEqual(StringUtil.resolve("", relUrl: "https://example.com/a%20b|c"), "https://example.com/a%20b%7Cc")
+        XCTAssertEqual(StringUtil.resolve("", relUrl: "a%20b:c/d"), "")
+    }
+
+    func testResolveKeepsBasePathEscapes() throws {
+        let doc = try SwiftSoup.parse("<a href='c%20d[1]'>One</a>", "https://example.com/a%20b [2]/")
+        XCTAssertEqual(try doc.select("a").first()?.absUrl("href"), "https://example.com/a%20b%20%5B2%5D/c%20d%5B1%5D")
+    }
 }
