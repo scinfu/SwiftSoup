@@ -1079,12 +1079,22 @@ open class Evaluator: @unchecked Sendable {
         }
     }
 
+    /// Normalizes whitespace with the same byte rules as `Element.text()`, including non-breaking spaces.
+    private static func normalizedSearchText(_ utf8: [UInt8]) -> String {
+        let accum = StringBuilder(utf8.count)
+        StringUtil.appendNormalisedWhitespace(accum, string: utf8, stripLeading: false)
+        return accum.toString()
+    }
+
     /**
      * Evaluator for matching Element (and its descendants) text
      */
     public final class ContainsText: Evaluator, @unchecked Sendable {
         private let searchText: String
         private let searchTextLowerUTF8: [UInt8]?
+        /// Same search with its whitespace normalized, if that changes it. The text of an element
+        /// is normalized too, except in elements like `<pre>`, where only the original can match.
+        private let normalized: ContainsText?
 
         public init(_ searchText: String) {
             let lowered = searchText.lowercased()
@@ -1095,10 +1105,13 @@ open class Evaluator: @unchecked Sendable {
             } else {
                 self.searchTextLowerUTF8 = nil
             }
+            let normalizedText = Evaluator.normalizedSearchText(utf8)
+            self.normalized = normalizedText == lowered ? nil : ContainsText(normalizedText)
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             guard !searchText.isEmpty else { return false }
+            if let normalized, try normalized.matches(root, element) { return true }
             if let needle = searchTextLowerUTF8 {
                 if let slice = element.textUTF8ByteSlice(trimAndNormaliseWhitespace: true),
                    StringUtil.isAscii(slice) {
@@ -1120,6 +1133,9 @@ open class Evaluator: @unchecked Sendable {
     public final class ContainsOwnText: Evaluator, @unchecked Sendable {
         private let searchText: String
         private let searchTextLowerUTF8: [UInt8]?
+        /// Same search with its whitespace normalized, if that changes it. The text of an element
+        /// is normalized too, except in elements like `<pre>`, where only the original can match.
+        private let normalized: ContainsOwnText?
 
         public init(_ searchText: String) {
             let lowered = searchText.lowercased()
@@ -1130,10 +1146,13 @@ open class Evaluator: @unchecked Sendable {
             } else {
                 self.searchTextLowerUTF8 = nil
             }
+            let normalizedText = Evaluator.normalizedSearchText(utf8)
+            self.normalized = normalizedText == lowered ? nil : ContainsOwnText(normalizedText)
         }
 
         public override func matches(_ root: Element, _ element: Element)throws->Bool {
             guard !searchText.isEmpty else { return false }
+            if let normalized, try normalized.matches(root, element) { return true }
             if let needle = searchTextLowerUTF8 {
                 if let slice = element.textUTF8ByteSlice(trimAndNormaliseWhitespace: true),
                    StringUtil.isAscii(slice) {
